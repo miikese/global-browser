@@ -1,0 +1,50 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.envrc
+.netrc
+.npmrc
+.pypirc
+.aws/
+.ssh/
+.config/
+secrets/
+credentials/
+*.secret
+*.secret.*
+*.local
+*.local.*
+credentials.*
+passwords.*
+api_keys.*
+payment-credentials.*
+proxy-credentials.*
+database-secrets.*
+*.db
+*.sqlite
+*.sqlite3
+
+# Build/test output
+/bin/
+/dist/
+/coverage.out
+*.test
+*.prof
+*.log
+logs/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Future worker dependencies
+node_modules/
+playwright-report/
+test-results/

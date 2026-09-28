@@ -1,0 +1,45 @@
+// Package web embeds the static UI so a built server has no frontend dependency.
+package web
+
+import (
+	"embed"
+	"net/http"
+)
+
+//go:embed public/*
+var assets embed.FS
+
+func Handler() http.Handler {
+	files := map[string]string{
+		"/": "index.html", "/index.html": "index.html",
+		"/styles.css": "styles.css", "/app.js": "app.js", "/country.js": "country.js",
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name, ok := files[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		data, err := assets.ReadFile("public/" + name)
+		if err != nil {
+			http.Error(w, "asset unavailable", http.StatusInternalServerError)
+			return
+		}
+		switch name {
+		case "index.html":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		case "styles.css":
+			w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		default:
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		}
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
+	})
+}

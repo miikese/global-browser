@@ -1,0 +1,13 @@
+[
+  {"code":"US","name":"United States","enabled":true,"gateway_id":"gateway-a","timezones":["America/New_York","America/Detroit","America/Chicago","America/Denver","America/Phoenix","America/Los_Angeles","America/Anchorage","Pacific/Honolulu"]},
+  {"code":"GB","name":"United Kingdom","enabled":true,"gateway_id":"gateway-b","timezones":["Europe/London"]},
+  {"code":"CA","name":"Canada","enabled":true,"gateway_id":"mock-ca","timezones":["America/Toronto","America/Vancouver","America/Edmonton","America/Winnipeg","America/Halifax","America/St_Johns"]},
+  {"code":"DE","name":"Germany","enabled":true,"gateway_id":"mock-de","timezones":["Europe/Berlin"]},
+  {"code":"FR","name":"France","enabled":true,"gateway_id":"mock-fr","timezones":["Europe/Paris"]},
+  {"code":"NL","name":"Netherlands","enabled":true,"gateway_id":"mock-nl","timezones":["Europe/Amsterdam"]},
+  {"code":"JP","name":"Japan","enabled":true,"gateway_id":"gateway-c","timezones":["Asia/Tokyo"]},
+  {"code":"SG","name":"Singapore","enabled":true,"gateway_id":"mock-sg","timezones":["Asia/Singapore","Singapore"]},
+  {"code":"AU","name":"Australia","enabled":true,"gateway_id":"mock-au","timezones":["Australia/Sydney","Australia/Melbourne","Australia/Brisbane","Australia/Perth","Australia/Adelaide","Australia/Darwin","Australia/Hobart"]},
+  {"code":"ZA","name":"South Africa","enabled":true,"gateway_id":"gateway-d","timezones":["Africa/Johannesburg"]},
+  {"code":"NG","name":"Nigeria","enabled":true,"gateway_id":"gateway-e","timezones":["Africa/Lagos"]}
+]

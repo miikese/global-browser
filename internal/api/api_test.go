@@ -1,0 +1,123 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"global-browser/internal/browser"
+	"global-browser/internal/regions"
+	"global-browser/internal/security"
+	"global-browser/internal/sessions"
+)
+
+type testResolver struct{}
+
+func (testResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+}
+
+func testHandler(t *testing.T) http.Handler {
+	t.Helper()
+	r, err := regions.Load("../../configs/regions.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sessions.New(r, security.NewValidator(testResolver{}, time.Second), browser.Mock{})
+	return New(r, s, "US")
+}
+
+func TestReadEndpointsAndEmbeddedAssets(t *testing.T) {
+	h := testHandler(t)
+	for _, tc := range []struct{ path, content string }{
+		{"/api/health", `"status":"ok"`}, {"/api/regions", `"code":"NG"`},
+		{"/", "Set your destination"}, {"/styles.css", ":root"}, {"/app.js", "suggestRegion"}, {"/country.js", "Intl.Locale"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", tc.path, nil))
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), tc.content) {
+				t.Fatalf("unexpected response: %d %s", w.Code, w.Body.String())
+			}
+			if w.Header().Get("Content-Security-Policy") == "" || w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("missing security headers")
+			}
+		})
+	}
+	for _, path := range []string{"/configs/regions.json", "/go.mod", "/missing", "/api/missing"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s: expected 404, got %d", path, w.Code)
+		}
+	}
+}
+
+func TestSessionCreation(t *testing.T) {
+	h := testHandler(t)
+	for _, tc := range []struct {
+		name, body, contentType, origin string
+		status                          int
+	}{
+		{"valid", `{"url":"https://example.com","region":"US"}`, "application/json", "http://example.com", 201},
+		{"lowercase region", `{"url":"https://example.com","region":"jp"}`, "application/json; charset=utf-8", "", 201},
+		{"unknown region", `{"url":"https://example.com","region":"XX"}`, "application/json", "", 400},
+		{"missing url", `{"region":"US"}`, "application/json", "", 400},
+		{"missing region", `{"url":"https://example.com"}`, "application/json", "", 400},
+		{"null", `null`, "application/json", "", 400},
+		{"private URL", `{"url":"http://127.0.0.1","region":"US"}`, "application/json", "", 400},
+		{"metadata URL", `{"url":"http://169.254.169.254","region":"US"}`, "application/json", "", 400},
+		{"malformed", `{`, "application/json", "", 400},
+		{"unknown field", `{"url":"https://example.com","region":"US","proxy":"bad"}`, "application/json", "", 400},
+		{"wrong type", `{"url":42,"region":"US"}`, "application/json", "", 400},
+		{"trailing JSON", `{"url":"https://example.com","region":"US"} {}`, "application/json", "", 400},
+		{"oversized", `{"url":"` + strings.Repeat("a", 5000) + `","region":"US"}`, "application/json", "", 413},
+		{"oversized trailing whitespace", `{"url":"https://example.com","region":"US"}` + strings.Repeat(" ", 5000), "application/json", "", 413},
+		{"wrong content type", `{}`, "text/plain", "", 415},
+		{"foreign origin", `{}`, "application/json", "https://evil.example", 403},
+		{"opaque origin", `{}`, "application/json", "null", 403},
+		{"cross-scheme origin", `{}`, "application/json", "https://example.com", 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/api/sessions", strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", tc.contentType)
+			r.Header.Set("Origin", tc.origin)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.status {
+				t.Fatalf("got %d: %s, want %d", w.Code, w.Body.String(), tc.status)
+			}
+			if tc.status == 201 {
+				var session browser.Session
+				if err := json.Unmarshal(w.Body.Bytes(), &session); err != nil || session.Mode != "mock" || session.ID == "" || session.Status != "mock_ready" {
+					t.Fatalf("invalid session: %+v %v", session, err)
+				}
+			} else {
+				var payload struct {
+					Error struct {
+						Code string `json:"code"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil || payload.Error.Code == "" {
+					t.Fatalf("invalid error response: %s", w.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestMethodRestrictions(t *testing.T) {
+	h := testHandler(t)
+	for _, tc := range []struct{ method, path string }{{"GET", "/api/sessions"}, {"POST", "/api/health"}, {"OPTIONS", "/api/sessions"}, {"POST", "/"}} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatalf("unexpected method/CORS response for %s %s: %d", tc.method, tc.path, w.Code)
+		}
+	}
+}
