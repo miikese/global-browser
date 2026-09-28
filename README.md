@@ -6,6 +6,9 @@ A small, production-oriented **local foundation**, written in Go with a plain HT
 
 ## Start locally
 
+To save this project to GitHub and schedule regular backups, see
+[GitHub backups](docs/backups.md).
+
 From this project directory, with Go installed:
 
 ```sh

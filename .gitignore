@@ -37,6 +37,8 @@ database-secrets.*
 *.prof
 *.log
 logs/
+__pycache__/
+*.py[cod]
 
 # Editors / OS
 .idea/
