@@ -1,10 +1,10 @@
-// Package security validates initial navigation targets. It does not fetch URLs.
-// A future browser needs network-level enforcement on every connection as well.
+// Package security validates destinations before navigation and at connection time.
 package security
 
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -32,60 +32,69 @@ func NewValidator(resolver Resolver, timeout time.Duration) *Validator {
 }
 
 func (v *Validator) Validate(ctx context.Context, raw string) (string, error) {
+	normalized, _, err := v.Resolve(ctx, raw)
+	return normalized, err
+}
+
+// Resolve returns the exact checked addresses. Callers must dial these IPs,
+// never resolve the hostname again between validation and connection.
+func (v *Validator) Resolve(ctx context.Context, raw string) (string, []netip.Addr, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if len(raw) == 0 || len(raw) > 2048 || strings.ContainsRune(raw, '\\') || strings.IndexFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-		return "", ErrInvalidURL
+		return "", nil, ErrInvalidURL
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Opaque != "" || u.User != nil {
-		return "", ErrInvalidURL
+		return "", nil, ErrInvalidURL
 	}
 	port := u.Port()
 	if strings.HasSuffix(u.Host, ":") || (port != "" && !((u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443"))) {
-		return "", ErrInvalidURL
+		return "", nil, ErrInvalidURL
 	}
 	host := strings.ToLower(u.Hostname())
+	var addresses []netip.Addr
 	if strings.Contains(host, "%") {
-		return "", ErrBlocked // Includes scoped IPv6 addresses.
+		return "", nil, ErrBlocked // Includes scoped IPv6 addresses.
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if !isPublic(addr) {
-			return "", ErrBlocked
+			return "", nil, ErrBlocked
 		}
 		// Reject ambiguous unbracketed IPv6 authorities.
 		if addr.Is6() && !strings.HasPrefix(u.Host, "[") {
-			return "", ErrInvalidURL
+			return "", nil, ErrInvalidURL
 		}
+		addresses = []netip.Addr{addr.Unmap()}
 		host = addr.String()
 		if addr.Is6() {
 			host = "[" + host + "]"
 		}
 	} else {
 		if strings.ContainsAny(u.Host, "[]") {
-			return "", ErrInvalidURL
+			return "", nil, ErrInvalidURL
 		}
 		host = strings.TrimSuffix(host, ".")
 		for _, suffix := range []string{"localhost", "local", "internal", "lan", "home", "arpa", "onion", "invalid", "test", "example"} {
 			if host == suffix || strings.HasSuffix(host, "."+suffix) {
-				return "", ErrBlocked
+				return "", nil, ErrBlocked
 			}
 		}
 		if !validHostname(host) {
-			return "", ErrInvalidURL
+			return "", nil, ErrInvalidURL
 		}
 		lookupCtx, cancel := context.WithTimeout(ctx, v.timeout)
 		defer cancel()
 		// The terminal dot prevents expansion using local DNS search suffixes.
-		addresses, err := v.resolver.LookupNetIP(lookupCtx, "ip", host+".")
+		addresses, err = v.resolver.LookupNetIP(lookupCtx, "ip", host+".")
 		if err != nil || len(addresses) == 0 {
-			return "", ErrDNS
+			return "", nil, ErrDNS
 		}
 		// Fail closed if ANY A/AAAA answer is unsafe, including mixed answers.
 		for _, addr := range addresses {
 			if !isPublic(addr) {
-				return "", ErrBlocked
+				return "", nil, ErrBlocked
 			}
 		}
 	}
@@ -93,7 +102,7 @@ func (v *Validator) Validate(ctx context.Context, raw string) (string, error) {
 	if port != "" {
 		u.Host += ":" + port
 	}
-	return u.String(), nil
+	return u.String(), addresses, nil
 }
 
 func validHostname(host string) bool {
@@ -159,4 +168,33 @@ func isPublic(addr netip.Addr) bool {
 		}
 	}
 	return true
+}
+
+// DialContext enforces the same policy for every outbound TCP connection.
+// Only the egress service calls this method; ambient HTTP proxies are not used.
+func (v *Validator) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, ErrInvalidURL
+	}
+	scheme := "http"
+	if port == "443" {
+		scheme = "https"
+	} else if port != "80" {
+		return nil, ErrInvalidURL
+	}
+	_, addresses, err := v.Resolve(ctx, scheme+"://"+net.JoinHostPort(host, port))
+	if err != nil {
+		return nil, err
+	}
+	dialer := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	var last error
+	for _, address := range addresses {
+		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(address.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		last = err
+	}
+	return nil, last
 }

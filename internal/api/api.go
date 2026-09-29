@@ -13,6 +13,7 @@ import (
 	"global-browser/internal/regions"
 	"global-browser/internal/security"
 	"global-browser/internal/sessions"
+	"global-browser/internal/worker"
 	"global-browser/web"
 )
 
@@ -29,6 +30,9 @@ func New(registry *regions.Registry, service *sessions.Service, defaultRegion st
 	mux.HandleFunc("GET /api/health", a.health)
 	mux.HandleFunc("GET /api/regions", a.listRegions)
 	mux.HandleFunc("POST /api/sessions", a.createSession)
+	mux.HandleFunc("GET /api/sessions/{id}", a.getSession)
+	mux.HandleFunc("DELETE /api/sessions/{id}", a.deleteSession)
+	mux.HandleFunc("GET /api/sessions/{id}/ws", a.streamSession)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		// A path-only fallback also handles unsupported API methods consistently.
 		methods := map[string]string{"/api/health": "GET, HEAD", "/api/regions": "GET, HEAD", "/api/sessions": "POST"}
@@ -44,7 +48,7 @@ func New(registry *regions.Registry, service *sessions.Service, defaultRegion st
 }
 
 func (a *API) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mode": "mock"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mode": "local"})
 }
 
 func (a *API) listRegions(w http.ResponseWriter, r *http.Request) {
@@ -52,23 +56,17 @@ func (a *API) listRegions(w http.ResponseWriter, r *http.Request) {
 		Regions       []regions.Region `json:"regions"`
 		DefaultRegion string           `json:"default_region"`
 		Mode          string           `json:"mode"`
-	}{a.regions.All(), a.defaultRegion, "mock"})
+	}{a.regions.All(), a.defaultRegion, "local"})
 }
 
 func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	// Browsers send Origin on cross-origin POSTs. Non-browser clients may omit it.
 	// No CORS headers are enabled, and JSON requests require a preflight cross-origin.
-	if origin := r.Header.Get("Origin"); origin != "" {
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		u, err := url.Parse(origin)
-		if err != nil || u.Scheme != scheme || !strings.EqualFold(u.Host, r.Host) || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			writeError(w, http.StatusForbidden, "origin_denied", "cross-origin session creation is not allowed")
-			return
-		}
+	if !sameOrigin(r, false) {
+		writeError(w, http.StatusForbidden, "origin_denied", "cross-origin session creation is not allowed")
+		return
 	}
+
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
 		writeError(w, http.StatusUnsupportedMediaType, "invalid_content_type", "use Content-Type: application/json")
@@ -114,6 +112,12 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusCreated, session)
+	case errors.Is(err, sessions.ErrCapacity):
+		writeError(w, http.StatusTooManyRequests, "session_limit", err.Error())
+	case errors.Is(err, worker.ErrLaunch):
+		writeError(w, http.StatusServiceUnavailable, "browser_unavailable", err.Error())
+	case errors.Is(err, worker.ErrNavigation):
+		writeError(w, http.StatusUnprocessableEntity, "navigation_failed", err.Error())
 	case errors.Is(err, sessions.ErrRegion):
 		writeError(w, http.StatusBadRequest, "invalid_region", err.Error())
 	case errors.Is(err, security.ErrInvalidURL):
@@ -123,7 +127,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, security.ErrDNS):
 		writeError(w, http.StatusUnprocessableEntity, "dns_failed", err.Error())
 	default:
-		writeError(w, http.StatusInternalServerError, "session_failed", "could not create the mock session")
+		writeError(w, http.StatusInternalServerError, "session_failed", "could not create the browser session")
 	}
 }
 
@@ -147,4 +151,43 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func sameOrigin(r *http.Request, required bool) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return !required && r.Header.Get("Sec-Fetch-Site") != "cross-site"
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	u, err := url.Parse(origin)
+	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host) && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
+}
+func bearer(r *http.Request) string {
+	value := r.Header.Get("Authorization")
+	if !strings.HasPrefix(value, "Bearer ") {
+		return ""
+	}
+	return strings.TrimPrefix(value, "Bearer ")
+}
+func (a *API) getSession(w http.ResponseWriter, r *http.Request) {
+	session, err := a.sessions.Get(r.PathValue("id"), bearer(r))
+	if err != nil {
+		writeError(w, 404, "session_unavailable", err.Error())
+		return
+	}
+	writeJSON(w, 200, session)
+}
+func (a *API) deleteSession(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r, false) {
+		writeError(w, 403, "origin_denied", "cross-origin requests are not allowed")
+		return
+	}
+	if err := a.sessions.Delete(r.PathValue("id"), bearer(r)); err != nil {
+		writeError(w, 404, "session_unavailable", err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

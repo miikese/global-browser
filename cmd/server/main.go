@@ -13,14 +13,27 @@ import (
 	"time"
 
 	"global-browser/internal/api"
-	"global-browser/internal/browser"
 	"global-browser/internal/config"
 	"global-browser/internal/regions"
 	"global-browser/internal/security"
 	"global-browser/internal/sessions"
+	"global-browser/internal/worker"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--browser-worker" {
+		if len(os.Args) != 4 {
+			os.Exit(2)
+		}
+		timeout, err := time.ParseDuration(os.Args[3])
+		if err != nil || timeout <= 0 {
+			os.Exit(2)
+		}
+		if err := worker.Run(os.Args[2], timeout); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(logger); err != nil {
 		logger.Error("server stopped", "error", err)
@@ -44,11 +57,16 @@ func run(logger *slog.Logger) error {
 	// results when one query encounters a temporary failure.
 	resolver := &net.Resolver{PreferGo: true, StrictErrors: true}
 	validator := security.NewValidator(resolver, cfg.DNSTimeout)
-	service := sessions.New(registry, validator, browser.Mock{})
+	localWorker, err := worker.NewLocal(validator, cfg.BrowserPath, cfg.NavigationTimeout)
+	if err != nil {
+		return err
+	}
+	service := sessions.New(registry, validator, localWorker, sessions.Options{Timeout: cfg.SessionTimeout, DisconnectTimeout: cfg.DisconnectTimeout, MaxSessions: cfg.MaxSessions})
+	defer service.Close()
 	server := &http.Server{
 		Addr: cfg.ListenAddr, Handler: api.New(registry, service, cfg.DefaultRegion),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
-		WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
+		WriteTimeout: cfg.NavigationTimeout + 30*time.Second, IdleTimeout: 60 * time.Second,
 		MaxHeaderBytes: 16 << 10,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -59,7 +77,7 @@ func run(logger *slog.Logger) error {
 	}
 	serverErr := make(chan error, 1)
 	go func() { serverErr <- server.Serve(listener) }()
-	logger.Info("server listening", "address", cfg.ListenAddr, "mode", "mock")
+	logger.Info("server listening", "address", cfg.ListenAddr, "mode", "local")
 	select {
 	case err := <-serverErr:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -68,6 +86,7 @@ func run(logger *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 		logger.Info("shutting down")
+		service.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {

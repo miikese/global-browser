@@ -29,6 +29,7 @@ func testHandler(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 	s := sessions.New(r, security.NewValidator(testResolver{}, time.Second), browser.Mock{})
+	t.Cleanup(s.Close)
 	return New(r, s, "US")
 }
 
@@ -94,7 +95,7 @@ func TestSessionCreation(t *testing.T) {
 			}
 			if tc.status == 201 {
 				var session browser.Session
-				if err := json.Unmarshal(w.Body.Bytes(), &session); err != nil || session.Mode != "mock" || session.ID == "" || session.Status != "mock_ready" {
+				if err := json.Unmarshal(w.Body.Bytes(), &session); err != nil || session.Mode != "local" || session.ID == "" || session.Status != "ready" {
 					t.Fatalf("invalid session: %+v %v", session, err)
 				}
 			} else {

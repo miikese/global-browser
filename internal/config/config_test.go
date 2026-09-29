@@ -7,7 +7,7 @@ import (
 
 func cleanEnvironment(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"LISTEN_ADDR", "REGIONS_FILE", "DEFAULT_REGION", "DNS_TIMEOUT", "SHUTDOWN_TIMEOUT"} {
+	for _, name := range []string{"LISTEN_ADDR", "REGIONS_FILE", "DEFAULT_REGION", "DNS_TIMEOUT", "SHUTDOWN_TIMEOUT", "SESSION_TIMEOUT", "DISCONNECT_TIMEOUT", "NAVIGATION_TIMEOUT", "MAX_SESSIONS", "BROWSER_PATH"} {
 		t.Setenv(name, "")
 	}
 }
@@ -30,9 +30,13 @@ func TestDefaultsAndOverrides(t *testing.T) {
 
 func TestInvalidSettings(t *testing.T) {
 	for key, values := range map[string][]string{
-		"LISTEN_ADDR":      {":8080", "localhost:8080", "127.0.0.1:0", "127.0.0.1:65536", "invalid"},
-		"DNS_TIMEOUT":      {"0s", "-1s", "11s", "invalid"},
-		"SHUTDOWN_TIMEOUT": {"0s", "61s", "invalid"},
+		"LISTEN_ADDR":        {":8080", "localhost:8080", "127.0.0.1:0", "127.0.0.1:65536", "invalid"},
+		"DNS_TIMEOUT":        {"0s", "-1s", "11s", "invalid"},
+		"SHUTDOWN_TIMEOUT":   {"0s", "61s", "invalid"},
+		"SESSION_TIMEOUT":    {"0s", "25h", "invalid"},
+		"DISCONNECT_TIMEOUT": {"-1s", "11m"},
+		"NAVIGATION_TIMEOUT": {"0s", "61s"},
+		"MAX_SESSIONS":       {"0", "33", "invalid"},
 	} {
 		for _, value := range values {
 			t.Run(key+"="+value, func(t *testing.T) {

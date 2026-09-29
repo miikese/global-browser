@@ -1,0 +1,177 @@
+// A single tab owns its temporary access token. It never appears in a URL.
+export class Viewer {
+  constructor(requestJSON, onEnd) {
+    this.request = requestJSON;
+    this.onEnd = onEnd;
+    this.root = document.querySelector('#browser-view');
+    this.canvas = document.querySelector('#browser-screen');
+    this.context = this.canvas.getContext('2d', { alpha: false });
+    this.address = document.querySelector('#browser-url');
+    this.status = document.querySelector('#browser-status');
+    this.fields = document.querySelector('#browser-controls');
+    this.endButton = document.querySelector('#end-session');
+    this.bind();
+  }
+  persist() {
+    try {
+      if (this.session) sessionStorage.setItem('global-browser-session', JSON.stringify(this.session));
+      else sessionStorage.removeItem('global-browser-session');
+    } catch { /* Reconnection still works until this page is reloaded. */ }
+  }
+  async restore() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('global-browser-session'));
+      if (!saved?.id || !saved?.access_token) return;
+      const session = await this.request(`/api/sessions/${encodeURIComponent(saved.id)}`, { headers: { Authorization: `Bearer ${saved.access_token}` } });
+      this.start({ ...session, access_token: saved.access_token });
+    } catch { try { sessionStorage.removeItem('global-browser-session'); } catch {} }
+  }
+  start(session) {
+    this.session = session;
+    this.persist();
+    this.stopped = false;
+    this.retries = 0;
+    this.root.hidden = false;
+    this.canvas.width = session.width;
+    this.canvas.height = session.height;
+    this.address.value = session.url;
+    this.context.fillStyle = '#ffffff';
+    this.context.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    document.querySelector('#browser-region').textContent = `${session.region} · local Chromium`;
+    document.querySelector('#browser-expires').textContent = `Expires ${new Date(session.expires_at).toLocaleTimeString()}`;
+    this.connect();
+    clearTimeout(this.expiryTimer);
+    this.expiryTimer = setTimeout(() => this.finish('Session expired. Open a new browser to continue.'), Math.max(0, new Date(session.expires_at) - Date.now()));
+    this.root.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  setStatus(message, error = false) {
+    this.status.textContent = message;
+    this.root.classList.toggle('has-error', error);
+  }
+  connect() {
+    if (this.stopped) return;
+    this.fields.disabled = true;
+    this.ready = false;
+    this.setStatus(this.retries ? 'Disconnected. Reconnecting…' : 'Connecting to your browser…');
+    const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const socket = new WebSocket(`${scheme}//${location.host}/api/sessions/${encodeURIComponent(this.session.id)}/ws`);
+    socket.binaryType = 'blob';
+    this.socket = socket;
+    socket.onopen = () => socket.send(JSON.stringify({ type: 'authenticate', token: this.session.access_token }));
+    socket.onmessage = async (event) => {
+      if (this.socket !== socket || this.stopped) return;
+      if (event.data instanceof Blob) {
+        try {
+          const bitmap = await createImageBitmap(event.data);
+          if (this.socket === socket && !this.stopped) this.context.drawImage(bitmap, 0, 0);
+          bitmap.close();
+          if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ack' }));
+        } catch { socket.close(); }
+        return;
+      }
+      const message = JSON.parse(event.data);
+      if (message.type === 'ready') {
+        this.ready = true;
+        this.retries = 0;
+        this.fields.disabled = false;
+        this.setStatus('Connected · Click the display to type');
+      } else if (message.type === 'state') {
+        if (document.activeElement !== this.address) this.address.value = message.state.url;
+        document.querySelector('#browser-title').textContent = message.state.title || 'Your browser';
+        if (message.state.error) this.setStatus(message.state.error, true);
+        else if (Date.now() > (this.errorUntil || 0)) this.setStatus(message.state.loading ? 'Loading page…' : 'Connected · Click the display to type');
+      } else if (message.type === 'error') {
+        this.errorUntil = Date.now() + 7000;
+        this.setStatus(message.message, true);
+      } else if (message.type === 'ended') {
+        const messages = { expired: 'Session expired.', crashed: 'Chromium stopped unexpectedly.', ended: 'Session ended.', disconnected: 'Session closed after disconnection.', server_stopped: 'The server stopped.' };
+        this.finish(`${messages[message.reason] || 'Session closed.'} Open a new browser to continue.`);
+      }
+    };
+    socket.onclose = (event) => {
+      if (this.socket !== socket || this.stopped) return;
+      this.ready = false;
+      this.fields.disabled = true;
+      if (event.code === 1008) {
+        this.finish(event.reason || 'Session unavailable. Open a new browser to continue.');
+        return;
+      }
+      this.retries += 1;
+      if (this.retries > 7) { this.finish('Connection lost. The abandoned session will close automatically.'); return; }
+      this.setStatus('Disconnected. Reconnecting…', true);
+      this.reconnectTimer = setTimeout(() => this.connect(), Math.min(5000, 500 * 2 ** this.retries));
+    };
+  }
+  send(command) {
+    if (!this.ready || this.socket?.readyState !== WebSocket.OPEN || this.socket.bufferedAmount > 65536) return;
+    this.socket.send(JSON.stringify(command));
+  }
+  finish(message) {
+    this.stopped = true;
+    this.ready = false;
+    clearTimeout(this.reconnectTimer);
+    clearTimeout(this.expiryTimer);
+    this.socket?.close();
+    this.fields.disabled = true;
+    this.session = null;
+    this.persist();
+    this.setStatus(message);
+    this.onEnd(message);
+  }
+  async end() {
+    if (!this.session) { this.root.hidden = true; return; }
+    this.endButton.disabled = true;
+    try {
+      await this.request(`/api/sessions/${encodeURIComponent(this.session.id)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${this.session.access_token}` } });
+      this.finish('Session ended. Chromium and its temporary profile have been closed.');
+    } catch (error) { this.setStatus(error.message, true); }
+    finally { this.endButton.disabled = false; }
+  }
+  bind() {
+    this.endButton.addEventListener('click', () => this.end());
+    document.querySelector('#navigation-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      this.send({ type: 'navigate', url: this.address.value.trim() });
+      this.address.blur();
+      this.setStatus('Loading page…');
+    });
+    for (const type of ['back', 'forward', 'reload']) document.querySelector(`#browser-${type}`).addEventListener('click', () => this.send({ type }));
+    const modifiers = (event) => (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
+    const position = (event) => {
+      const rect = this.canvas.getBoundingClientRect();
+      return { x: Math.min(this.canvas.width - 1, Math.max(0, (event.clientX - rect.left) * this.canvas.width / rect.width)), y: Math.min(this.canvas.height - 1, Math.max(0, (event.clientY - rect.top) * this.canvas.height / rect.height)), modifiers: modifiers(event) };
+    };
+    let lastMove = 0;
+    this.canvas.addEventListener('pointermove', (event) => {
+      if (Date.now() - lastMove < 40) return;
+      lastMove = Date.now();
+      this.send({ type: 'mousemove', ...position(event) });
+    });
+    for (const [dom, type] of [['pointerdown', 'mousedown'], ['pointerup', 'mouseup']]) this.canvas.addEventListener(dom, (event) => {
+      if (event.button > 2) return;
+      event.preventDefault();
+      this.canvas.focus();
+      if (dom === 'pointerdown') this.canvas.setPointerCapture(event.pointerId);
+      this.send({ type, ...position(event), button: ['left', 'middle', 'right'][event.button] });
+    });
+    this.canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+    this.canvas.addEventListener('wheel', (event) => {
+      event.preventDefault();
+      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 600 : 1;
+      this.send({ type: 'scroll', ...position(event), delta_x: Math.max(-2000, Math.min(2000, event.deltaX * scale)), delta_y: Math.max(-2000, Math.min(2000, event.deltaY * scale)) });
+    }, { passive: false });
+    for (const type of ['keydown', 'keyup']) this.canvas.addEventListener(type, (event) => {
+      // Escape releases keyboard focus so the rest of the page stays reachable.
+      if (event.key === 'Escape') { this.canvas.blur(); return; }
+      if (event.isComposing) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') return;
+      event.preventDefault();
+      this.send({ type, key: event.key, code: event.code, modifiers: modifiers(event) });
+    });
+    this.canvas.addEventListener('paste', (event) => {
+      event.preventDefault();
+      const text = event.clipboardData?.getData('text/plain');
+      if (text) this.send({ type: 'text', text: text.slice(0, 512) });
+    });
+  }
+}

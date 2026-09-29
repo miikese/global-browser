@@ -12,7 +12,7 @@ var assets embed.FS
 func Handler() http.Handler {
 	files := map[string]string{
 		"/": "index.html", "/index.html": "index.html",
-		"/styles.css": "styles.css", "/app.js": "app.js", "/country.js": "country.js",
+		"/styles.css": "styles.css", "/app.js": "app.js", "/country.js": "country.js", "/viewer.js": "viewer.js",
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, ok := files[r.URL.Path]

@@ -1,29 +1,72 @@
-// Package sessions coordinates region selection, URL validation and the worker.
+// Package sessions owns session identity, authorization, capacity and cleanup.
 package sessions
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
+	"time"
 
 	"global-browser/internal/browser"
 	"global-browser/internal/regions"
 )
 
-var ErrRegion = errors.New("select an enabled region from the available regions")
+var (
+	ErrRegion      = errors.New("select an enabled region from the available regions")
+	ErrCapacity    = errors.New("all browser slots are in use; end a session or try again later")
+	ErrUnavailable = errors.New("session is unavailable or its access token is invalid")
+	ErrConnected   = errors.New("this session already has a connected controller")
+)
 
 type URLValidator interface {
 	Validate(context.Context, string) (string, error)
 }
-
+type Options struct {
+	Timeout, DisconnectTimeout time.Duration
+	MaxSessions                int
+}
 type Service struct {
 	regions   *regions.Registry
 	validator URLValidator
-	provider  browser.Provider
+	worker    browser.Worker
+	options   Options
+	ctx       context.Context
+	cancel    context.CancelFunc
+	mu        sync.Mutex
+	entries   map[string]*Entry
+	pending   int
+	wg        sync.WaitGroup
 }
 
-func New(registry *regions.Registry, validator URLValidator, provider browser.Provider) *Service {
-	return &Service{regions: registry, validator: validator, provider: provider}
+// Entry is a lease for the authenticated controller. Metadata is immutable.
+type Entry struct {
+	Session        browser.Session
+	Handle         browser.Handle
+	tokenHash      [32]byte
+	done           chan struct{}
+	cancel         context.CancelFunc
+	connected      bool
+	disconnectedAt time.Time
+	reason         string // protected by Service.mu
+}
+
+func (e *Entry) Done() <-chan struct{} { return e.done }
+
+func New(registry *regions.Registry, validator URLValidator, worker browser.Worker, options ...Options) *Service {
+	opts := Options{Timeout: 15 * time.Minute, DisconnectTimeout: time.Minute, MaxSessions: 4}
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	if opts.Timeout <= 0 || opts.DisconnectTimeout <= 0 || opts.MaxSessions <= 0 {
+		panic("invalid session options")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Service{regions: registry, validator: validator, worker: worker, options: opts, ctx: ctx, cancel: cancel, entries: make(map[string]*Entry)}
 }
 
 func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Session, error) {
@@ -35,5 +78,191 @@ func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Sess
 	if err != nil {
 		return browser.Session{}, err
 	}
-	return s.provider.Create(ctx, browser.Request{URL: validated, Region: region.Code, GatewayID: region.GatewayID})
+	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return browser.Session{}, ErrUnavailable
+	}
+	if len(s.entries)+s.pending >= s.options.MaxSessions {
+		s.mu.Unlock()
+		return browser.Session{}, ErrCapacity
+	}
+	s.pending++
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer func() { s.mu.Lock(); s.pending--; s.mu.Unlock(); s.wg.Done() }()
+	id, err := randomHex(16)
+	if err != nil {
+		return browser.Session{}, err
+	}
+	token, err := randomHex(32)
+	if err != nil {
+		return browser.Session{}, err
+	}
+	created := time.Now().UTC()
+	life, cancel := context.WithDeadline(s.ctx, created.Add(s.options.Timeout))
+	stop := context.AfterFunc(ctx, cancel)
+	handle, err := s.worker.Open(life, browser.Request{URL: validated, Region: region.Code, GatewayID: region.GatewayID})
+	stop()
+	if err != nil {
+		cancel()
+		return browser.Session{}, err
+	}
+	if ctx.Err() != nil || life.Err() != nil {
+		cancel()
+		_ = handle.Close()
+		return browser.Session{}, ErrUnavailable
+	}
+	session := browser.Session{ID: id, URL: validated, Region: region.Code, Status: "ready", Mode: "local", CreatedAt: created, ExpiresAt: created.Add(s.options.Timeout), Width: browser.Width, Height: browser.Height, Message: "Local browsing mode — geographic routing is not active yet."}
+	entry := &Entry{Session: session, Handle: handle, tokenHash: sha256.Sum256([]byte(token)), done: make(chan struct{}), cancel: cancel, disconnectedAt: time.Now()}
+	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		cancel()
+		_ = handle.Close()
+		return browser.Session{}, ErrUnavailable
+	}
+	s.entries[id] = entry
+	s.wg.Add(1)
+	s.mu.Unlock()
+	go s.watch(life, entry)
+	session.AccessToken = token // Only returned on creation; never retained in plaintext.
+	return session, nil
+}
+
+func (s *Service) watch(ctx context.Context, entry *Entry) {
+	defer s.wg.Done()
+	interval := max(time.Millisecond, min(time.Second, s.options.DisconnectTimeout/2))
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			reason := "expired"
+			if s.ctx.Err() != nil {
+				reason = "server_stopped"
+			}
+			s.remove(entry, reason)
+			return
+		case <-entry.Handle.Done():
+			s.remove(entry, "crashed")
+			return
+		case <-entry.done:
+			return
+		case <-ticker.C:
+			s.mu.Lock()
+			stale := !entry.connected && time.Since(entry.disconnectedAt) >= s.options.DisconnectTimeout
+			s.mu.Unlock()
+			if stale {
+				s.remove(entry, "disconnected")
+				return
+			}
+		}
+	}
+}
+
+func (s *Service) authorized(id, token string) (*Entry, error) {
+	entry, ok := s.entries[id]
+	hash := sha256.Sum256([]byte(token))
+	if !ok || len(token) != 64 || subtle.ConstantTimeCompare(hash[:], entry.tokenHash[:]) != 1 || !time.Now().Before(entry.Session.ExpiresAt) {
+		return nil, ErrUnavailable
+	}
+	select {
+	case <-entry.done:
+		return nil, ErrUnavailable
+	default:
+	}
+	return entry, nil
+}
+func (s *Service) Get(id, token string) (browser.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, err := s.authorized(id, token)
+	if err != nil {
+		return browser.Session{}, err
+	}
+	return entry.Session, nil
+}
+func (s *Service) Acquire(id, token string) (*Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, err := s.authorized(id, token)
+	if err != nil {
+		return nil, err
+	}
+	if entry.connected {
+		return nil, ErrConnected
+	}
+	entry.connected = true
+	return entry, nil
+}
+func (s *Service) Release(entry *Entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry.connected = false
+	entry.disconnectedAt = time.Now()
+}
+func (s *Service) Reason(entry *Entry) string { s.mu.Lock(); defer s.mu.Unlock(); return entry.reason }
+func (s *Service) Delete(id, token string) error {
+	s.mu.Lock()
+	entry, err := s.authorized(id, token)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	s.remove(entry, "ended")
+	return nil
+}
+func (s *Service) remove(entry *Entry, reason string) {
+	s.mu.Lock()
+	if _, ok := s.entries[entry.Session.ID]; !ok {
+		s.mu.Unlock()
+		return
+	}
+	// Keep the slot occupied until the browser process has actually stopped.
+	select {
+	case <-entry.done:
+		s.mu.Unlock()
+		return
+	default:
+		entry.reason = reason
+		close(entry.done)
+	}
+	s.mu.Unlock()
+	entry.cancel()
+	_ = entry.Handle.Close()
+	s.mu.Lock()
+	delete(s.entries, entry.Session.ID)
+	s.mu.Unlock()
+}
+func (s *Service) Control(ctx context.Context, entry *Entry, command browser.Command) error {
+	if err := command.Validate(); err != nil {
+		return err
+	}
+	select {
+	case <-entry.done:
+		return ErrUnavailable
+	default:
+	}
+	if command.Type == "navigate" {
+		validated, err := s.validator.Validate(ctx, command.URL)
+		if err != nil {
+			return err
+		}
+		command.URL = validated
+	}
+	return entry.Handle.Control(ctx, command)
+}
+func (s *Service) Close() {
+	s.mu.Lock()
+	s.cancel()
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+func randomHex(size int) (string, error) {
+	data := make([]byte, size)
+	if _, err := rand.Read(data); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(data), nil
 }

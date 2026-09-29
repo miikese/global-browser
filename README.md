@@ -1,268 +1,194 @@
-# Global Browser — Phase 1
+# Global Browser — Phase 3
 
-A small, production-oriented **local foundation**, written in Go with a plain HTML/CSS/JavaScript frontend. Choose a configured region, enter a public URL, and receive a mock session receipt.
+A Go application with isolated local Chromium sessions and a plain HTML/CSS/JavaScript browser viewer. Enter a public URL, choose a configured region, and control the browser through streamed images and a protected WebSocket.
 
-**Phase 1 does not launch Chromium, load the destination website, change your IP address, or route traffic through another country.** A successful response means the input passed validation and a mock receipt was created. This is not yet a production remote browsing service.
+**Local browsing mode — geographic routing is not active yet.** Selecting a country records a preference; it does not change the browser's IP address. Phase 4 has not been implemented.
 
 ## Start locally
 
-To save this project to GitHub and schedule regular backups, see
-[GitHub backups](docs/backups.md).
+The local worker requires **Linux, a non-root user, bubblewrap, and a non-Snap Chromium or Google Chrome installation**. User and network namespaces must be permitted. Go 1.26 or newer is required; the module selects Go 1.26.8 automatically when an older Go installation supports toolchain downloads. No Node, npm, Playwright driver, account, or API key is required.
 
-From this project directory, with Go installed:
+On Debian:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y chromium bubblewrap ca-certificates fonts-liberation
+```
+
+On Ubuntu, install `bubblewrap` and use the native Google Chrome installation from [Google](https://www.google.com/chrome/). Ubuntu's Snap Chromium launcher does not work inside this nested sandbox. Chrome and bubblewrap were already installed on the development machine; no system packages were changed.
+
+From the project root:
 
 ```sh
 go run ./cmd/server
 ```
 
-Open **http://127.0.0.1:8080**. Enter `https://example.com`, choose a country, and click **Open Browser**. Stop the server with Ctrl+C.
-
-The code supports Go 1.22.2 or newer; use a currently supported Go release for deployment. The Docker build defaults to Go 1.27.1. There are no third-party Go modules, npm packages, frontend build steps, API keys, or database requirements. Consequently, no `go.sum` is needed.
-
-Domain validation performs DNS lookups, so your machine needs working DNS. The mock makes no HTTP requests to destination websites. Public IP literals can be validated without DNS, for example `https://1.1.1.1`.
-
-To choose another local port:
-
-```sh
-LISTEN_ADDR=127.0.0.1:9090 go run ./cmd/server
-```
-
-If port 8080 shows `404 page not found`, another application may already be using
-that port. Check the server terminal for `address already in use`, then start this
-project on an unused port:
+Open **http://127.0.0.1:8080**. If another app occupies port 8080:
 
 ```sh
 LISTEN_ADDR=127.0.0.1:8081 go run ./cmd/server
 ```
 
-Open **http://127.0.0.1:8081/**. The homepage is at `/`, not `/web/` or
-`/web/public/`. Confirm that you reached this application using
-`http://127.0.0.1:8081/api/health`; it should return `mode: mock` and `status: ok`.
-
-To build a standalone binary:
+To select the installed executable explicitly:
 
 ```sh
-mkdir -p bin
+BROWSER_PATH=/opt/google/chrome/chrome go run ./cmd/server
+```
+
+The executable and its runtime files must be installed under `/usr` or `/opt`. Automatic detection prefers native Google Chrome, then native Chromium. Sandbox or browser startup failures fail closed; the application never retries without isolation or disables Chromium's sandbox.
+
+To build a binary:
+
+```sh
 go build -o bin/server ./cmd/server
 ./bin/server
 ```
 
-Run the binary from the project root, or set `REGIONS_FILE` to an absolute path. The frontend is embedded in the binary; region configuration remains an external file. Restart `go run` or rebuild the binary after frontend changes.
+Run from the project root or set `REGIONS_FILE` to an absolute path. The frontend is embedded in the Go binary. Rebuild/restart after changing it. Stop the server with Ctrl+C; active workers are terminated. Existing [GitHub backup tooling](docs/backups.md) is preserved.
+
+## Try it
+
+1. Enter `https://example.com`, choose **JP**, and click **Open Browser**.
+2. Wait for the remote display. The session records JP and still clearly says local browsing.
+3. Click links inside the display. Use Back, Forward, Reload, and the address field. Navigate to a public page with a form to try typing and scrolling. Click the display to give it keyboard focus; Escape returns focus to the surrounding UI.
+4. Try `http://127.0.0.1`, `http://169.254.169.254`, or `file:///etc/passwd` in the browser address field. They must be rejected without ending the current session.
+5. Reload this application's page. The tab's temporary token restores the session. A brief dropped WebSocket also reconnects automatically.
+6. Click **End session**. The worker process, live sockets, and temporary profile are closed. Open another session to continue.
+7. For a short expiration check, restart with `SESSION_TIMEOUT=30s go run ./cmd/server`. A connected session must expire automatically. Closing the frontend tab also leads to cleanup after `DISCONNECT_TIMEOUT` (one minute by default).
+
+A desktop pointer/keyboard provides the most complete experience. The viewer scales on small screens, but mobile text input and assistive-technology access to remote page content are limited by the pixel-based display.
+
+## Configuration
+
+Go does not automatically load `.env`. Export settings or prefix the command. `.env.example` documents them; Docker Compose reads `.env` for substitution.
+
+| Variable | Default | Constraint / purpose |
+| --- | --- | --- |
+| `LISTEN_ADDR` | `127.0.0.1:8080` | Literal bind IP and valid port |
+| `REGIONS_FILE` | `configs/regions.json` | External region registry |
+| `DEFAULT_REGION` | `US` | Must be an enabled region |
+| `DNS_TIMEOUT` | `3s` | Positive, at most 10 seconds |
+| `SHUTDOWN_TIMEOUT` | `5s` | Positive, at most one minute |
+| `SESSION_TIMEOUT` | `15m` | Absolute lifetime, at most 24 hours |
+| `DISCONNECT_TIMEOUT` | `1m` | Reconnect grace / initial connection deadline, at most 10 minutes |
+| `NAVIGATION_TIMEOUT` | `30s` | Positive, at most one minute |
+| `MAX_SESSIONS` | `4` | 1–32, including workers still launching or shutting down |
+| `BROWSER_PATH` | Auto-detect | Native Chrome/Chromium executable under `/usr` or `/opt` |
+| `PORT` | `8080` | Compose host port only |
+
+Four Chromium sessions may be too much for a small laptop. Set `MAX_SESSIONS=1` when resources are limited. Each process needs memory in addition to the Go server; the local session limit is not an OS resource quota.
+
+The 11 initial countries remain **US, GB, CA, DE, FR, NL, JP, SG, AU, ZA, NG**. Add/disable entries in `configs/regions.json` and restart. Country code, display name, enabled flag, gateway label and timezone hints stay configuration-driven. Gateway labels are unused routing metadata. Timezone/locale only suggests a country; it is not physical-location evidence, and manual selection always works.
+
+## Architecture
+
+```text
+Browser UI (plain JS / canvas)
+  │ create session / Bearer-protected read and delete
+  │ same-origin WebSocket, first-message token authentication
+  ▼
+Go API → session manager → browser.Worker / browser.Handle
+                              │ private Unix-socket control protocol
+                              ▼
+                     per-session bubblewrap sandbox
+                     ├─ private PID / filesystem / network namespaces
+                     ├─ Go Chromium controller (chromedp)
+                     ├─ one Chromium process + fresh temporary context/profile
+                     └─ loopback-only egress bridge
+                                      │ private Unix socket
+                                      ▼
+                      Go destination policy → pinned public IP → website
+```
+
+`cmd/server` only wires settings, HTTP lifecycle, and the internal worker entrypoint. `internal/browser` defines worker requests, frame/state data and allowed commands without exposing CDP. `internal/sessions` manages identifiers, token hashes, leases, capacity and cleanup. `internal/api` owns HTTP/WebSocket transport. `internal/worker` implements the local process and private IPC boundary. `internal/egress` provides checked network access. A later remote worker can implement the same Go worker/handle contract without changing the viewer.
+
+Every session uses a distinct process and temporary profile. Its default browser context is exclusive to that session. No profiles, cookies, browser history, access tokens or frames are persisted on the server. The original no-network mock remains available for deterministic tests.
+
+The viewer receives 1280×800 JPEG frames, at up to four frames per second. It acknowledges each decoded image before another is sent, so slow connections do not accumulate images. Pointer events are scaled to remote coordinates. Commands include move, press/release, scroll, key press/release, text, navigation and history. One controller may connect per session. The application never sends raw CDP access to the frontend.
+
+## API and session access
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/health` | `{"status":"ok","mode":"local"}`; process liveness |
+| `GET /api/regions` | Registry, default region and local mode |
+| `POST /api/sessions` | Accepts only `url` and `region`; returns 201 after initial navigation |
+| `GET /api/sessions/{id}` | Session metadata; requires `Authorization: Bearer <token>` |
+| `DELETE /api/sessions/{id}` | Closes the worker; requires the matching Bearer token; returns 204 |
+| `GET /api/sessions/{id}/ws` | WebSocket upgrade with an exact matching Origin |
+
+Session creation example:
+
+```sh
+curl http://127.0.0.1:8080/api/sessions \
+  -H 'Content-Type: application/json' \
+  --data '{"url":"https://example.com","region":"JP"}'
+```
+
+The response includes `id`, `access_token`, `url`, `region`, `status`, `mode`, `created_at`, `expires_at`, `width`, `height`, and the local-mode message. Treat the token as a temporary capability. It is generated from 32 random bytes and returned only once. The server stores its SHA-256 hash and compares it in constant time. IDs use a separate 16 random bytes. Wrong tokens and missing sessions both return 404.
+
+The first WebSocket message must be `{"type":"authenticate","token":"..."}` within five seconds. Tokens are never placed in URLs. After a `ready` event, the server sends JSON `state` events followed by binary JPEG frames. The client sends `{"type":"ack"}` after decoding an image. Navigation uses `{"type":"navigate","url":"https://example.com"}`; the other command fields are defined in `internal/browser/control.go`. Errors and terminal lifecycle events are separate JSON messages. Input sizes and pending command queues are bounded; heartbeat and write deadlines detect dead connections.
+
+The frontend stores the capability in **sessionStorage for the current tab** to survive reloads. Ending or expiring the session clears it. A copied tab may inherit storage depending on browser behavior, but the server still permits only one controller. This is temporary session authorization, not user accounts or a public multi-tenant authentication system.
+
+Initial request bodies are capped at 4096 bytes and URLs at 2048. Invalid URLs/regions return 400, DNS failures and navigation failures 422, capacity exhaustion 429, and launch failures 503. The API continues to reject cross-origin session creation and mutation. Debugging interfaces stay inside the worker's network namespace; only the app's HTTP port is exposed.
+
+## Destination security
+
+The Phase 1 policy remains: only unambiguous HTTP/HTTPS URLs on their standard ports; no userinfo, local names, private/loopback/link-local/metadata/special-use addresses, scoped IPv6, legacy numeric IP spellings, or unsupported schemes. All DNS A/AAAA answers must be safe.
+
+Every outbound TCP connection repeats that policy, then dials the exact validated IP rather than resolving the hostname again. A public answer during initial validation cannot authorize a later private DNS answer. HTTP redirects are passed back to Chromium, which makes a new request through the same checked path. HTTPS uses a CONNECT tunnel without decrypting TLS or disabling certificate verification. Page resources and WSS connections use this same network exit.
+
+The browser has no external network interface or host loopback access. This prevents direct networking, WebRTC, QUIC, or a proxy bypass from reaching private services. Chromium's implicit localhost proxy bypass is removed, and only the local relay is exempted from browser DNS suppression. The egress service itself listens on a private Unix socket, not a public proxy port. The browser gets no host home directory, environment secrets, or other sessions' files. Its filesystem is minimal, with read-only runtime files and a temporary writable profile. Downloads are denied; new tabs are closed and dialogs dismissed. Browser crashes, process death, timeout, abandonment and server shutdown release sessions.
+
+This is a local development implementation, not a hardened public browser hosting service. Keep its bind address on loopback. Production authentication, HTTPS deployment, quotas, sandbox auditing and abuse controls need a separate deployment design. It does not provide CAPTCHA/anti-bot evasion, fingerprint evasion, DRM bypasses, credential interception or website-security bypasses.
+
+Implementation references: [chromedp](https://github.com/chromedp/chromedp), [Chromium proxy behavior](https://github.com/chromium/chromium/blob/main/net/docs/proxy.md), [bubblewrap sandbox model](https://github.com/containers/bubblewrap), and [Coder WebSocket](https://github.com/coder/websocket).
 
 ## Docker
-
-Install Docker Engine/Desktop and the Docker Compose plugin, then run:
 
 ```sh
 docker compose up --build
 ```
 
-Open **http://127.0.0.1:8080**. Stop with Ctrl+C, then remove the stopped container using `docker compose down`.
+Open **http://127.0.0.1:8080**. Stop with Ctrl+C, then run `docker compose down`.
 
-Without Compose:
+The runtime image now includes Chromium, bubblewrap, certificates and fonts and runs as an unprivileged user. Compose keeps the root filesystem read-only, supplies temporary storage, limits resources and publishes only a loopback port. Nested namespaces require the host to allow unprivileged user namespaces. Compose disables the outer Docker seccomp/AppArmor profiles to permit bubblewrap's namespace operations; Chromium's own sandbox and the worker namespaces stay enabled. Use this configuration for local development. No privileged container or host-network mode is used.
 
-```sh
-docker build -t global-browser:phase1 .
-docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-  -p 127.0.0.1:8080:8080 global-browser:phase1
-```
-
-The image uses a separate build stage, runs the Go tests during the build, and runs a static binary as an unprivileged numeric user in an empty runtime image. Compose also limits memory, CPU, and processes. Its port is published on the host's loopback interface. These are API container controls, not Chromium isolation.
-
-Compose mounts `configs/regions.json` read-only. After changing regions, restart the service with `docker compose restart server`. Frontend or Go changes require `docker compose up --build`. A plain `docker run` uses the region file baked into the image.
-
-## Files and responsibilities
-
-```text
-global-browser/
-├── cmd/server/main.go             # Wiring, HTTP timeouts, graceful shutdown
-├── internal/
-│   ├── api/
-│   │   ├── api.go                  # JSON endpoints, errors, HTTP protections
-│   │   └── api_test.go
-│   ├── browser/
-│   │   ├── browser.go              # Provider interface and safe mock
-│   │   └── browser_test.go
-│   ├── config/
-│   │   ├── config.go               # Environment settings and validation
-│   │   └── config_test.go
-│   ├── regions/
-│   │   ├── regions.go              # JSON registry and enabled-region lookup
-│   │   └── regions_test.go
-│   ├── security/
-│   │   ├── url.go                  # URL, IP and DNS destination validation
-│   │   └── url_test.go
-│   └── sessions/
-│       ├── service.go              # Region → validation → browser provider
-│       └── service_test.go
-├── web/
-│   ├── embed.go                    # Serves only the listed embedded assets
-│   └── public/
-│       ├── index.html
-│       ├── styles.css
-│       ├── app.js
-│       └── country.js             # Local browser-based country suggestion
-├── configs/regions.json            # Regions, gateway labels and timezone hints
-├── .dockerignore
-├── .env.example
-├── .gitignore
-├── Dockerfile
-├── docker-compose.yml
-├── go.mod
-└── README.md
-```
-
-The request path is:
-
-```text
-HTML form → Go API → session service → enabled region lookup
-                                    → URL / DNS validation
-                                    → browser.Provider → Mock → JSON receipt
-```
-
-`main.go` only assembles the components and manages the server lifecycle. The session service owns orchestration, so HTTP handlers do not need to understand gateways or future workers. The provider interface is the future worker boundary; it deliberately has only the operation needed now. A real worker will need explicit lifecycle, isolation, networking, and cleanup design before it is connected.
-
-There is no session store yet. Receipts are returned to the caller and displayed in the page, but cannot be retrieved by ID. Each receipt gets a random 128-bit identifier and a UTC timestamp. No cookies, browser processes, persistent sessions, user accounts, or browsing history are created. Reloading the page clears the displayed receipt. PostgreSQL and Redis will be introduced when persistence and session coordination are actually needed.
-
-## Environment configuration
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `LISTEN_ADDR` | `127.0.0.1:8080` | Literal bind IP and port; defaults to local access |
-| `REGIONS_FILE` | `configs/regions.json` | Region configuration file, relative to working directory or absolute |
-| `DEFAULT_REGION` | `US` | Fallback selection; must be an enabled configured region |
-| `DNS_TIMEOUT` | `3s` | DNS validation deadline; positive, at most `10s` |
-| `SHUTDOWN_TIMEOUT` | `5s` | Graceful shutdown deadline; positive, at most `1m` |
-| `PORT` | `8080` | Compose host port only; ignored by the Go server |
-
-Go does not automatically read `.env`. Export variables in your shell or prefix the run command. `.env.example` documents the settings. Compose reads a local `.env` for variable substitution; copy the example if desired. Compose intentionally sets its internal bind address to `0.0.0.0:8080` and its region path to `/app/configs/regions.json`, while keeping the host port on loopback.
-
-No secrets are needed in Phase 1. Never commit credentials or put future proxy passwords into region JSON. `.env`, key files, build output and future worker artifacts are excluded from Git. Future credentials should come from environment variables or a secret manager.
-
-## Configurable countries and gateways
-
-The supplied configuration enables **11 mock regions**: US, GB, CA, DE, FR, NL, JP, SG, AU, ZA, NG. These are simulated choices, not claims of live geographic availability. The registry accepts up to 300 entries, so a future catalog of 190 countries requires configuration and infrastructure, not 190 separate implementations.
-
-Each entry looks like:
-
-```json
-{
-  "code": "JP",
-  "name": "Japan",
-  "enabled": true,
-  "gateway_id": "gateway-c",
-  "timezones": ["Asia/Tokyo"]
-}
-```
-
-`code` must be two uppercase letters; use the appropriate ISO country code. `name` is displayed to the user. `enabled` controls whether the UI and session service allow selection. `gateway_id` is an opaque label passed to the browser provider, **not a proxy address**. `timezones` supplies browser timezone hints. Codes must be unique, and timezone strings must not appear in multiple entries. Unknown fields, malformed JSON and a disabled/missing default region cause startup to fail.
-
-The requested mappings are present:
-
-| Region | Placeholder gateway |
-| --- | --- |
-| US | `gateway-a` |
-| GB | `gateway-b` |
-| JP | `gateway-c` |
-| ZA | `gateway-d` |
-| NG | `gateway-e` |
-
-The mock ignores gateway routing. Other example countries have `mock-*` labels. Add or disable a JSON entry and restart the server to update the selector; no Go or JavaScript country branches are needed. In later phases, only enable real regions after their infrastructure is deployed and verified.
-
-## Automatic country suggestion
-
-On page load, JavaScript tries to match the browser's IANA timezone to an enabled region's configured `timezones`. If none matches, it tries explicit country tags from browser languages, such as `en-GB`. It does not assume that a language-only setting such as `en` means a particular country. If neither matches, it selects `DEFAULT_REGION` and asks the user to choose manually.
-
-This is **approximate preference detection, not physical location or IP geolocation**. Timezone aliases, travel, shared timezones and language preferences can produce an incorrect suggestion. The UI explains the source, permits manual changes, and never uses the hint as an authorization or routing fact. No external geolocation API is called, and timezone/language values are not sent to the server. Reliable IP-based country detection can be designed later using a local geolocation database or a trusted service.
-
-## API
-
-### `GET /api/health`
-
-```json
-{"status":"ok","mode":"mock"}
-```
-
-This is process liveness, not proof that DNS or future geographic gateways work.
-
-### `GET /api/regions`
-
-Returns `{ "regions": [...], "default_region": "US", "mode": "mock" }`. All configured entries include their `enabled` flag; the frontend offers only enabled entries.
-
-### `POST /api/sessions`
-
-```sh
-curl -i http://127.0.0.1:8080/api/sessions \
-  -H 'Content-Type: application/json' \
-  --data '{"url":"https://example.com","region":"JP"}'
-```
-
-Returns `201 Created`:
-
-```json
-{
-  "id": "<random 32-character hexadecimal ID>",
-  "url": "https://example.com",
-  "region": "JP",
-  "status": "mock_ready",
-  "mode": "mock",
-  "created_at": "<UTC timestamp>",
-  "message": "Mock session created. No browser was launched and no traffic was routed through the selected country."
-}
-```
-
-Only `url` and `region` are accepted. Bodies must contain one JSON object and be at most 4096 bytes; URLs are limited to 2048 bytes. Region codes are normalized to uppercase. Unknown or disabled regions are rejected.
-
-Errors use `{"error":{"code":"destination_blocked","message":"..."}}`:
-
-| Status | Meaning |
-| --- | --- |
-| `400` | Invalid JSON, URL, region, or blocked destination |
-| `403` | Cross-origin session creation denied |
-| `404` / `405` | Unknown endpoint / unsupported method |
-| `413` / `415` | Oversized body / wrong content type |
-| `422` | DNS failed, timed out, or returned no addresses |
-| `429` | All 16 concurrent creation slots are busy; retry later |
-| `500` | Unexpected session creation failure |
-
-The concurrency cap bounds DNS work; it is not a per-user rate limiter. Requests from other browser origins are denied. Command-line clients without `Origin` can call the API. Authentication and public API abuse controls belong in later phases.
-
-## Security boundary
-
-The validator permits absolute HTTP/HTTPS URLs on their standard ports (HTTP 80, HTTPS 443). It rejects userinfo, control characters, raw whitespace, backslashes, IPv6 zones, single-label/local names, malformed hosts, and legacy integer/octal/hex IP forms. Internationalized hostnames must already be ASCII/punycode.
-
-For literals and **every returned A/AAAA DNS answer**, it rejects loopback, private, link-local, unspecified, multicast, shared address space, documentation/benchmark ranges, IPv6 transition ranges and reserved addresses. This includes common cloud metadata addresses and Azure's special platform IP. The policy deliberately blocks some special-purpose ranges conservatively. Domain lookups are absolute, deadline-bound, uncached at the application layer, and use a resolver configured to reject partial results on temporary DNS errors.
-
-**Initial URL validation alone cannot safely contain a real Chromium browser.** DNS can change after validation. Redirects, subresources, WebSockets, service workers, WebRTC, proxy-side DNS, and browser-initiated connections can reach new destinations. Before Phase 2 can load untrusted pages, enforce policy at connection time through a controlled egress path/firewall, validate actual resolved addresses, prevent direct-network escape, and apply the policy across navigation and subrequests. Never connect a real browser on the strength of this one-time check. There is no destination connection or redirect handling to bypass in this phase because the provider is a no-network mock.
-
-The HTTP server also uses bounded request bodies and headers, timeouts, graceful shutdown, same-origin checks, restrictive content security headers, and a frontend that renders submitted URLs as text. Destination URLs are not written to application logs. Normal domain validation still reveals the requested hostname to the configured DNS resolver. The program defaults to loopback because it has no accounts, TLS termination, durable storage or production abuse controls yet.
-
-Security references: [OWASP SSRF prevention](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html), [IANA IPv4 special-purpose ranges](https://www.iana.org/assignments/iana-ipv4-special-registry), [IANA IPv6 special-purpose ranges](https://www.iana.org/assignments/iana-ipv6-special-registry). Toolchain references: [Go downloads](https://go.dev/dl/), [Go support policy](https://go.dev/doc/devel/release).
+Docker was not run in the development environment because this user cannot access the Docker daemon. A host that forbids nested namespaces will fail closed at session startup. Do not solve that by adding `--no-sandbox` or removing network isolation.
 
 ## Verification
 
 ```sh
-gofmt -w cmd internal web
+gofmt -w cmd internal web scripts/smoke
 go test ./...
 go test -race ./...
 go vet ./...
 ```
 
-Tests cover URL parsing, special address ranges, metadata, mapped IPv6, mixed safe/unsafe DNS answers, DNS errors/deadlines, environment validation, configuration and disabled regions, service validation before worker invocation, gateway mapping, mock receipt uniqueness, cancellation, API errors, body limits, origin checks, and embedded assets. DNS is replaced with a deterministic fake in tests; no external network is required for the Go test suite.
+For a small laptop, bound build parallelism and Go memory:
 
-Manual UI checks: load the page; review its automatic suggestion; switch region; create a session with `https://example.com`; confirm it says **Mock ready**; try `http://127.0.0.1` and confirm rejection; use a narrow/mobile window; stop the server and confirm the form reports a connection failure.
+```sh
+GOMEMLIMIT=256MiB GOGC=30 GOMAXPROCS=2 go test -p 1 ./...
+GOMEMLIMIT=256MiB GOGC=30 GOMAXPROCS=2 go test -p 1 -race ./...
+```
 
-## Approved scope and roadmap
+The default suite uses deterministic mock workers and DNS; it does not launch Chromium or require public network access. It covers the original URL policy, connection-time DNS rebinding rejection, redirect blocking, private egress lifecycle, ownership, cross-session tokens, capacity, expiry, reconnects, origin restrictions and streaming authentication.
 
-| Phase | Work |
-| --- | --- |
-| **1 — Foundation (this project)** | Go API, configuration, URL security, mock session, plain frontend, Docker and tests |
-| 2 — Real Chromium session | Chromium + Playwright worker, browser isolation, connection-time network policy |
-| 3 — Streaming/control | Live browser display and control; WebSockets where required |
-| 4 — One geographic region | One real, verified egress gateway |
-| 5 — Multi-country routing | Configuration-driven gateway selection and availability |
-| 6 — Accounts + database | Authentication, authorization, PostgreSQL, session ownership; billing/payment design |
-| 7 — Scaling + security | Redis where needed, queues, quotas, cleanup, observability, Docker clusters |
-| 8 — Many countries | Expand toward 190 countries as actual infrastructure becomes available |
+With the application running, an opt-in real-browser smoke check is:
 
-No real proxies, remote Chromium, authentication, payments, databases, WebSockets, or clusters are implemented in Phase 1. No CAPTCHA bypassing, DRM bypassing, anti-bot evasion, credential theft or website security bypasses are in scope. **Phase 2 requires your approval.**
+```sh
+BROWSER_PATH=/opt/google/chrome/chrome go run ./scripts/smoke http://127.0.0.1:8080
+```
+
+It launches a temporary frontend browser, creates a real worker session, checks the live display, rejects a private URL, reloads the frontend to reconnect, and ends the session. It contacts `example.com` and saves a local screenshot to `/tmp/global-browser-smoke.png`. Use a native Chromium executable for `BROWSER_PATH` on Debian. The check needs enough memory for the frontend browser and worker together.
+
+## Limits and next phase
+
+The display is a low-frame-rate image stream, not video/audio streaming. There is one page per session; no tabs, downloads, uploads, clipboard readback, persistent profiles, extensions or media capture. Plain `ws://` website upgrades are blocked; `wss://` can use the TLS tunnel. Headless-incompatible sites, unsupported URL ports, certificate errors, sites requiring popups, and some browser keyboard shortcuts will not work. Large pasted text is limited. There is no semantic remote DOM for screen readers, full IME/mobile keyboard support, or guaranteed compatibility with every website.
+
+Sessions disappear on restart. Cleanup of the browser/profile is enforced by the namespace process lifetime, including parent death. A hard crash may leave an empty private host IPC directory under `/tmp`; normal shutdown removes it. Health reports server liveness, not a completed browser launch. CPU/memory quotas per individual session, public authentication, persistent observability and horizontal scaling are future work.
+
+**Stop after Phase 3.** Phase 4 should add one explicitly approved remote country worker with authenticated transport, a verified public egress location, worker health and a small integration test. Expand the existing region registry only as real infrastructure becomes available. Do not add accounts, subscriptions, payments, VPNs or multi-country scaling without a separate scope.
+
+See [the Phase 3 handoff](docs/phase3-report.md) for the project tree, changed files, commands and verification results.

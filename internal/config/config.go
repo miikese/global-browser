@@ -11,11 +11,16 @@ import (
 )
 
 type Config struct {
-	ListenAddr      string
-	RegionsFile     string
-	DefaultRegion   string
-	DNSTimeout      time.Duration
-	ShutdownTimeout time.Duration
+	ListenAddr        string
+	RegionsFile       string
+	DefaultRegion     string
+	DNSTimeout        time.Duration
+	ShutdownTimeout   time.Duration
+	SessionTimeout    time.Duration
+	DisconnectTimeout time.Duration
+	NavigationTimeout time.Duration
+	MaxSessions       int
+	BrowserPath       string
 }
 
 func Load() (Config, error) {
@@ -38,6 +43,20 @@ func Load() (Config, error) {
 	if c.ShutdownTimeout, err = duration("SHUTDOWN_TIMEOUT", "5s", time.Minute); err != nil {
 		return Config{}, err
 	}
+	if c.SessionTimeout, err = duration("SESSION_TIMEOUT", "15m", 24*time.Hour); err != nil {
+		return Config{}, err
+	}
+	if c.DisconnectTimeout, err = duration("DISCONNECT_TIMEOUT", "1m", 10*time.Minute); err != nil {
+		return Config{}, err
+	}
+	if c.NavigationTimeout, err = duration("NAVIGATION_TIMEOUT", "30s", time.Minute); err != nil {
+		return Config{}, err
+	}
+	c.MaxSessions, err = strconv.Atoi(value("MAX_SESSIONS", "4"))
+	if err != nil || c.MaxSessions < 1 || c.MaxSessions > 32 {
+		return Config{}, fmt.Errorf("MAX_SESSIONS must be between 1 and 32")
+	}
+	c.BrowserPath = os.Getenv("BROWSER_PATH")
 	return c, nil
 }
 

@@ -1,4 +1,4 @@
-// Package browser defines the worker boundary. Only Mock is implemented in Phase 1.
+// Package browser defines the transport-independent browser worker boundary.
 package browser
 
 import (
@@ -15,13 +15,17 @@ type Request struct {
 }
 
 type Session struct {
-	ID        string    `json:"id"`
-	URL       string    `json:"url"`
-	Region    string    `json:"region"`
-	Status    string    `json:"status"`
-	Mode      string    `json:"mode"`
-	CreatedAt time.Time `json:"created_at"`
-	Message   string    `json:"message"`
+	ID          string    `json:"id"`
+	URL         string    `json:"url"`
+	Region      string    `json:"region"`
+	Status      string    `json:"status"`
+	Mode        string    `json:"mode"`
+	CreatedAt   time.Time `json:"created_at"`
+	Message     string    `json:"message"`
+	AccessToken string    `json:"access_token,omitempty"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Width       int       `json:"width"`
+	Height      int       `json:"height"`
 }
 
 // Provider receives validated requests. A real implementation must additionally

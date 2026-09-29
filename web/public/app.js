@@ -1,4 +1,5 @@
 import { suggestRegion } from "/country.js";
+import { Viewer } from "/viewer.js";
 
 const form = document.querySelector("#session-form");
 const fields = document.querySelector("#session-fields");
@@ -8,6 +9,10 @@ const button = document.querySelector("#open-button");
 const panel = document.querySelector("#session-panel");
 const details = document.querySelector("#session-details");
 let regions = [];
+const viewer = new Viewer(requestJSON, (message) => {
+  fields.disabled = false;
+  setStatus("Closed", "Your session has ended", message);
+});
 
 function setStatus(badge, title, message, isError = false) {
   document.querySelector("#status-badge").textContent = badge;
@@ -18,10 +23,10 @@ function setStatus(badge, title, message, isError = false) {
 
 async function requestJSON(path, options = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+  const timer = setTimeout(() => controller.abort(), 95000);
   try {
     const response = await fetch(path, { ...options, signal: controller.signal });
-    const data = await response.json();
+    const data = response.status === 204 ? null : await response.json();
     if (!response.ok) throw new Error(data.error?.message ?? "The request could not be completed.");
     return data;
   } catch (error) {
@@ -53,6 +58,8 @@ async function initialize() {
     countryHint.textContent = suggestion.message;
     document.querySelector("#region-count").textContent = `${available.length} configured`;
     fields.disabled = false;
+    await viewer.restore();
+    if (viewer.session) fields.disabled = true;
   } catch (error) {
     regionSelect.replaceChildren(new Option("Regions unavailable", ""));
     countryHint.textContent = "Reload this page after the server is available.";
@@ -61,34 +68,35 @@ async function initialize() {
 }
 
 regionSelect.addEventListener("change", () => {
-  countryHint.textContent = "Region selected manually. Routing is simulated in Phase 1.";
+  countryHint.textContent = "Region selected manually. Geographic routing is not active yet.";
 });
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (fields.disabled) return;
+  if (fields.disabled || viewer.session) return;
   const request = { url: document.querySelector("#url").value.trim(), region: regionSelect.value };
   fields.disabled = true;
   panel.setAttribute("aria-busy", "true");
   button.textContent = "Validating destination…";
   details.hidden = true;
-  setStatus("Creating", "Checking your destination", "Validating the URL and its DNS addresses before creating a mock session.");
+  setStatus("Creating", "Checking your destination", "Checking the destination and starting your isolated Chromium browser.");
   try {
     const session = await requestJSON("/api/sessions", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
     });
-    // Render untrusted URL text safely; never open or embed the supplied website.
+    // Destination content is streamed as pixels; it never runs inside this page.
     document.querySelector("#detail-url").textContent = session.url;
     const region = regions.find((entry) => entry.code === session.region);
-    document.querySelector("#detail-region").textContent = `${region?.name ?? session.region} · simulated`;
+    document.querySelector("#detail-region").textContent = `${region?.name ?? session.region} · local browsing`;
     document.querySelector("#detail-id").textContent = session.id;
     document.querySelector("#detail-created").textContent = new Date(session.created_at).toLocaleString();
     details.hidden = false;
-    setStatus("Mock ready", "Your mock session is ready", session.message);
+    setStatus("Ready", "Your browser is ready", session.message);
+    viewer.start(session);
   } catch (error) {
     setStatus("Unable to create", "Let’s check that destination", error.message, true);
   } finally {
-    fields.disabled = false;
+    fields.disabled = Boolean(viewer.session);
     button.textContent = "Open Browser ↗";
     panel.setAttribute("aria-busy", "false");
   }

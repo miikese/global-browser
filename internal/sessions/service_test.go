@@ -21,9 +21,9 @@ type providerSpy struct {
 	called  bool
 }
 
-func (p *providerSpy) Create(_ context.Context, req browser.Request) (browser.Session, error) {
+func (p *providerSpy) Open(ctx context.Context, req browser.Request) (browser.Handle, error) {
 	p.called, p.request = true, req
-	return browser.Session{}, nil
+	return (browser.Mock{}).Open(ctx, req)
 }
 
 func TestWorkerReceivesValidatedRequestAndConfiguredGateway(t *testing.T) {
@@ -33,6 +33,7 @@ func TestWorkerReceivesValidatedRequestAndConfiguredGateway(t *testing.T) {
 	}
 	p := &providerSpy{}
 	s := New(r, validatorStub{}, p)
+	t.Cleanup(s.Close)
 	if _, err := s.Create(context.Background(), "unvalidated input", " jp "); err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +47,7 @@ func TestWorkerReceivesValidatedRequestAndConfiguredGateway(t *testing.T) {
 	}{{"XX", nil, ErrRegion}, {"US", security.ErrBlocked, security.ErrBlocked}} {
 		p := &providerSpy{}
 		s := New(r, validatorStub{err: tc.validationError}, p)
+		t.Cleanup(s.Close)
 		if _, err := s.Create(context.Background(), "input", tc.region); !errors.Is(err, tc.want) || p.called {
 			t.Fatalf("unsafe request reached provider or wrong error: called=%v err=%v", p.called, err)
 		}

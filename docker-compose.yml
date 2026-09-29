@@ -9,14 +9,24 @@ services:
       DEFAULT_REGION: "${DEFAULT_REGION:-US}"
       DNS_TIMEOUT: "${DNS_TIMEOUT:-3s}"
       SHUTDOWN_TIMEOUT: "${SHUTDOWN_TIMEOUT:-5s}"
+      SESSION_TIMEOUT: "${SESSION_TIMEOUT:-15m}"
+      DISCONNECT_TIMEOUT: "${DISCONNECT_TIMEOUT:-1m}"
+      NAVIGATION_TIMEOUT: "${NAVIGATION_TIMEOUT:-30s}"
+      MAX_SESSIONS: "${MAX_SESSIONS:-4}"
     volumes:
       - ./configs/regions.json:/app/configs/regions.json:ro
     read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
     cap_drop:
       - ALL
+    # Bubblewrap creates nested user, mount, PID and network namespaces.
+    # Chromium's own sandbox remains enabled inside the worker namespace.
     security_opt:
       - no-new-privileges:true
-    pids_limit: 64
-    mem_limit: 128m
-    cpus: 1.0
-    stop_grace_period: 65s
+      - seccomp:unconfined
+      - apparmor:unconfined
+    pids_limit: 512
+    mem_limit: 2g
+    cpus: 2.0
+    stop_grace_period: 20s

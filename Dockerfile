@@ -2,7 +2,8 @@
 ARG GO_VERSION=1.27.1
 FROM golang:${GO_VERSION}-bookworm AS build
 WORKDIR /src
-COPY go.mod ./
+COPY go.mod go.sum ./
+RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 COPY web ./web
@@ -10,12 +11,14 @@ COPY configs ./configs
 RUN go test ./...
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server
 
-# The mock needs no shell, Chromium, credentials or writable runtime filesystem.
-FROM scratch
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends chromium bubblewrap ca-certificates fonts-liberation \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --create-home browser
 WORKDIR /app
 COPY --from=build /out/server /app/server
 COPY --from=build /src/configs/regions.json /app/configs/regions.json
-ENV LISTEN_ADDR=0.0.0.0:8080 REGIONS_FILE=/app/configs/regions.json
-USER 65532:65532
+ENV LISTEN_ADDR=0.0.0.0:8080 REGIONS_FILE=/app/configs/regions.json BROWSER_PATH=/usr/lib/chromium/chromium
+USER browser
 EXPOSE 8080
 ENTRYPOINT ["/app/server"]

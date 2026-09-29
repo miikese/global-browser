@@ -122,3 +122,26 @@ func TestDNSDeadlineAndCancellation(t *testing.T) {
 		t.Fatalf("got %v, want cancellation", err)
 	}
 }
+
+func TestConnectionRevalidatesAfterDNSRebinding(t *testing.T) {
+	calls := 0
+	validator := NewValidator(resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+		calls++
+		if calls == 1 {
+			return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+	}), time.Second)
+	if _, err := validator.Validate(context.Background(), "https://example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if conn, err := validator.DialContext(context.Background(), "tcp", "example.com:443"); !errors.Is(err, ErrBlocked) {
+		if conn != nil {
+			conn.Close()
+		}
+		t.Fatalf("rebinding accepted: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("DNS lookups: %d", calls)
+	}
+}
