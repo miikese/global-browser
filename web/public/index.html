@@ -12,14 +12,14 @@
 <body>
   <header class="site-header">
     <a class="brand" href="/" aria-label="Global Browser home"><span class="brand-icon" aria-hidden="true">◎</span> global<span class="brand-light">browser</span></a>
-    <span class="environment"><span class="dot"></span> Local workspace</span>
+    <label for="theme">Theme<select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><span class="environment"><span class="dot"></span> Local workspace</span>
   </header>
   <main>
     <section class="intro" aria-labelledby="page-title">
       <p class="eyebrow">A DIFFERENT POINT OF VIEW</p>
       <h1 id="page-title">The web, from<br><span>somewhere else.</span></h1>
       <p class="intro-copy">Choose a destination. Start a session. Build toward a browser that lets you see the web across borders.</p>
-      <div class="phase-note"><span class="phase-badge">PHASE 03</span><p>Local browsing mode — geographic routing is not active yet.</p></div>
+      <div class="phase-note"><span class="phase-badge">MVP</span><p>Local routing mode — selected region does not change the external IP.</p></div>
     </section>
 
     <section class="workspace" aria-label="Browser workspace">
@@ -55,7 +55,7 @@
             <div><dt>Created</dt><dd id="detail-created"></dd></div>
           </dl>
         </div>
-        <div class="session-footer"><span class="dot"></span> Local browsing mode — geographic routing is not active yet.</div>
+        <div class="session-footer"><span class="dot"></span> Local routing mode — selected region does not change the external IP.</div>
       </div>
     </section>
 
@@ -73,7 +73,7 @@
       </form>
       <div class="screen-wrap"><canvas id="browser-screen" width="1280" height="800" tabindex="0" aria-label="Remote browser display. Click to interact; press Escape to release keyboard focus."></canvas></div>
       <div class="browser-footer"><p id="browser-status" role="status" aria-live="polite">Connecting…</p><span id="browser-expires" class="subtle"></span><button id="end-session" type="button">End session</button></div>
-      <p class="viewer-note">Local browsing mode — geographic routing is not active yet. Click the display to type; Escape returns keyboard focus.</p>
+      <p class="viewer-note">Local routing mode — selected region does not change the external IP. Click the display to type; Escape returns keyboard focus.</p>
     </section>
 
     <section class="principles" aria-label="Platform principles">

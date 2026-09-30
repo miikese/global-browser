@@ -12,6 +12,9 @@ services:
       SESSION_TIMEOUT: "${SESSION_TIMEOUT:-15m}"
       DISCONNECT_TIMEOUT: "${DISCONNECT_TIMEOUT:-1m}"
       NAVIGATION_TIMEOUT: "${NAVIGATION_TIMEOUT:-30s}"
+      ROUTING_MODE: "${ROUTING_MODE:-local}"
+      EGRESS_GATEWAYS: "${EGRESS_GATEWAYS:-}"
+      ROUTING_VERIFY_URL: "${ROUTING_VERIFY_URL:-https://ipapi.co/json/}"
       MAX_SESSIONS: "${MAX_SESSIONS:-4}"
     volumes:
       - ./configs/regions.json:/app/configs/regions.json:ro

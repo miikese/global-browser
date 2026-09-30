@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"time"
+
+	"global-browser/internal/routing"
 )
 
 type Request struct {
@@ -15,17 +17,19 @@ type Request struct {
 }
 
 type Session struct {
-	ID          string    `json:"id"`
-	URL         string    `json:"url"`
-	Region      string    `json:"region"`
-	Status      string    `json:"status"`
-	Mode        string    `json:"mode"`
-	CreatedAt   time.Time `json:"created_at"`
-	Message     string    `json:"message"`
-	AccessToken string    `json:"access_token,omitempty"`
-	ExpiresAt   time.Time `json:"expires_at"`
-	Width       int       `json:"width"`
-	Height      int       `json:"height"`
+	Routing      routing.Status `json:"routing"`
+	ID           string         `json:"id"`
+	URL          string         `json:"url"`
+	Region       string         `json:"region"`
+	Status       string         `json:"status"`
+	Mode         string         `json:"mode"`
+	LastActivity time.Time      `json:"last_activity"`
+	CreatedAt    time.Time      `json:"created_at"`
+	Message      string         `json:"message"`
+	AccessToken  string         `json:"access_token,omitempty"`
+	ExpiresAt    time.Time      `json:"expires_at"`
+	Width        int            `json:"width"`
+	Height       int            `json:"height"`
 }
 
 // Provider receives validated requests. A real implementation must additionally

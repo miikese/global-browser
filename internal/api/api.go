@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"global-browser/internal/regions"
+	"global-browser/internal/routing"
 	"global-browser/internal/security"
 	"global-browser/internal/sessions"
 	"global-browser/internal/worker"
@@ -48,7 +49,7 @@ func New(registry *regions.Registry, service *sessions.Service, defaultRegion st
 }
 
 func (a *API) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mode": "local"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mode": a.sessions.Mode()})
 }
 
 func (a *API) listRegions(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +57,7 @@ func (a *API) listRegions(w http.ResponseWriter, r *http.Request) {
 		Regions       []regions.Region `json:"regions"`
 		DefaultRegion string           `json:"default_region"`
 		Mode          string           `json:"mode"`
-	}{a.regions.All(), a.defaultRegion, "local"})
+	}{a.regions.All(), a.defaultRegion, a.sessions.Mode()})
 }
 
 func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +113,8 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusCreated, session)
+	case errors.Is(err, routing.ErrUnavailable), errors.Is(err, routing.ErrVerification):
+		writeError(w, http.StatusServiceUnavailable, "routing_failed", err.Error())
 	case errors.Is(err, sessions.ErrCapacity):
 		writeError(w, http.StatusTooManyRequests, "session_limit", err.Error())
 	case errors.Is(err, worker.ErrLaunch):

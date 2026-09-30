@@ -21,6 +21,7 @@ import (
 
 	"global-browser/internal/browser"
 	"global-browser/internal/egress"
+	"global-browser/internal/routing"
 	"global-browser/internal/security"
 )
 
@@ -28,6 +29,7 @@ var ErrLaunch = errors.New("could not start isolated Chromium; check BROWSER_PAT
 var ErrNavigation = errors.New("navigation failed; the website may be unavailable or blocked")
 
 type Local struct {
+	Routing                     routing.Provider
 	validator                   *security.Validator
 	executable, chrome, sandbox string
 	navigationTimeout           time.Duration
@@ -64,12 +66,20 @@ func NewLocal(validator *security.Validator, chrome string, navigationTimeout ti
 }
 
 func (l *Local) Open(ctx context.Context, request browser.Request) (browser.Handle, error) {
+	route := routing.Route{Dial: l.validator.DialContext, Status: routing.Status{Mode: "local", Status: "local"}}
+	var err error
+	if l.Routing != nil {
+		route, err = l.Routing.ConfigureSession(ctx, request.Region, request.GatewayID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	dir, err := os.MkdirTemp("", "global-browser-")
 	if err != nil {
 		return nil, err
 	}
 	life, cancel := context.WithCancel(ctx)
-	proxy, err := egress.Start(life, filepath.Join(dir, "egress.sock"), l.validator)
+	proxy, err := egress.StartWithDial(life, filepath.Join(dir, "egress.sock"), l.validator, route.Dial)
 	if err != nil {
 		cancel()
 		os.RemoveAll(dir)
@@ -88,7 +98,7 @@ func (l *Local) Open(ctx context.Context, request browser.Request) (browser.Hand
 	// The worker gets no parent secrets. Browser output may contain visited URLs;
 	// return a stable launch error rather than forwarding it into API logs.
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
-	h := &localHandle{dir: dir, cancel: cancel, proxy: proxy, done: make(chan struct{})}
+	h := &localHandle{routing: route.Status, dir: dir, cancel: cancel, proxy: proxy, done: make(chan struct{})}
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(dir, "control.sock"))
 	}}
@@ -124,13 +134,16 @@ func (l *Local) Open(ctx context.Context, request browser.Request) (browser.Hand
 	return h, nil
 }
 
+func (h *localHandle) RoutingStatus() routing.Status { return h.routing }
+
 type localHandle struct {
-	dir    string
-	cancel context.CancelFunc
-	proxy  *egress.Proxy
-	client *http.Client
-	done   chan struct{}
-	once   sync.Once
+	routing routing.Status
+	dir     string
+	cancel  context.CancelFunc
+	proxy   *egress.Proxy
+	client  *http.Client
+	done    chan struct{}
+	once    sync.Once
 }
 
 func (h *localHandle) call(ctx context.Context, path string, payload any, result any) error {

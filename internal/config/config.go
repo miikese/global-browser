@@ -11,16 +11,17 @@ import (
 )
 
 type Config struct {
-	ListenAddr        string
-	RegionsFile       string
-	DefaultRegion     string
-	DNSTimeout        time.Duration
-	ShutdownTimeout   time.Duration
-	SessionTimeout    time.Duration
-	DisconnectTimeout time.Duration
-	NavigationTimeout time.Duration
-	MaxSessions       int
-	BrowserPath       string
+	RoutingMode, EgressGateways, RoutingVerifyURL string
+	ListenAddr                                    string
+	RegionsFile                                   string
+	DefaultRegion                                 string
+	DNSTimeout                                    time.Duration
+	ShutdownTimeout                               time.Duration
+	SessionTimeout                                time.Duration
+	DisconnectTimeout                             time.Duration
+	NavigationTimeout                             time.Duration
+	MaxSessions                                   int
+	BrowserPath                                   string
 }
 
 func Load() (Config, error) {
@@ -56,6 +57,12 @@ func Load() (Config, error) {
 	if err != nil || c.MaxSessions < 1 || c.MaxSessions > 32 {
 		return Config{}, fmt.Errorf("MAX_SESSIONS must be between 1 and 32")
 	}
+	c.RoutingMode = value("ROUTING_MODE", "local")
+	if c.RoutingMode != "local" && c.RoutingMode != "provider" {
+		return Config{}, fmt.Errorf("ROUTING_MODE must be local or provider")
+	}
+	c.EgressGateways = os.Getenv("EGRESS_GATEWAYS")
+	c.RoutingVerifyURL = value("ROUTING_VERIFY_URL", "https://ipapi.co/json/")
 	c.BrowserPath = os.Getenv("BROWSER_PATH")
 	return c, nil
 }

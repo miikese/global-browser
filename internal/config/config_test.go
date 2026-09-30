@@ -7,7 +7,7 @@ import (
 
 func cleanEnvironment(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"LISTEN_ADDR", "REGIONS_FILE", "DEFAULT_REGION", "DNS_TIMEOUT", "SHUTDOWN_TIMEOUT", "SESSION_TIMEOUT", "DISCONNECT_TIMEOUT", "NAVIGATION_TIMEOUT", "MAX_SESSIONS", "BROWSER_PATH"} {
+	for _, name := range []string{"LISTEN_ADDR", "REGIONS_FILE", "DEFAULT_REGION", "DNS_TIMEOUT", "SHUTDOWN_TIMEOUT", "SESSION_TIMEOUT", "DISCONNECT_TIMEOUT", "NAVIGATION_TIMEOUT", "MAX_SESSIONS", "BROWSER_PATH", "ROUTING_MODE", "EGRESS_GATEWAYS", "ROUTING_VERIFY_URL"} {
 		t.Setenv(name, "")
 	}
 }
@@ -36,6 +36,7 @@ func TestInvalidSettings(t *testing.T) {
 		"SESSION_TIMEOUT":    {"0s", "25h", "invalid"},
 		"DISCONNECT_TIMEOUT": {"-1s", "11m"},
 		"NAVIGATION_TIMEOUT": {"0s", "61s"},
+		"ROUTING_MODE":       {"invalid"},
 		"MAX_SESSIONS":       {"0", "33", "invalid"},
 	} {
 		for _, value := range values {

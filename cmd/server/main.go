@@ -15,6 +15,7 @@ import (
 	"global-browser/internal/api"
 	"global-browser/internal/config"
 	"global-browser/internal/regions"
+	"global-browser/internal/routing"
 	"global-browser/internal/security"
 	"global-browser/internal/sessions"
 	"global-browser/internal/worker"
@@ -61,7 +62,12 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	service := sessions.New(registry, validator, localWorker, sessions.Options{Timeout: cfg.SessionTimeout, DisconnectTimeout: cfg.DisconnectTimeout, MaxSessions: cfg.MaxSessions})
+	router, err := routing.New(cfg.RoutingMode, cfg.EgressGateways, cfg.RoutingVerifyURL, validator)
+	if err != nil {
+		return err
+	}
+	localWorker.Routing = router
+	service := sessions.New(registry, validator, localWorker, sessions.Options{Timeout: cfg.SessionTimeout, DisconnectTimeout: cfg.DisconnectTimeout, MaxSessions: cfg.MaxSessions, RoutingMode: cfg.RoutingMode})
 	defer service.Close()
 	server := &http.Server{
 		Addr: cfg.ListenAddr, Handler: api.New(registry, service, cfg.DefaultRegion),
@@ -77,7 +83,7 @@ func run(logger *slog.Logger) error {
 	}
 	serverErr := make(chan error, 1)
 	go func() { serverErr <- server.Serve(listener) }()
-	logger.Info("server listening", "address", cfg.ListenAddr, "mode", "local")
+	logger.Info("server listening", "address", cfg.ListenAddr, "mode", cfg.RoutingMode)
 	select {
 	case err := <-serverErr:
 		if errors.Is(err, http.ErrServerClosed) {

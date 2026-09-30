@@ -8,12 +8,15 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
 	"global-browser/internal/browser"
 	"global-browser/internal/regions"
+
+	"global-browser/internal/routing"
 )
 
 var (
@@ -29,6 +32,7 @@ type URLValidator interface {
 type Options struct {
 	Timeout, DisconnectTimeout time.Duration
 	MaxSessions                int
+	RoutingMode                string
 }
 type Service struct {
 	regions   *regions.Registry
@@ -51,6 +55,7 @@ type Entry struct {
 	done           chan struct{}
 	cancel         context.CancelFunc
 	connected      bool
+	lastActivity   time.Time
 	disconnectedAt time.Time
 	reason         string // protected by Service.mu
 }
@@ -106,6 +111,7 @@ func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Sess
 	stop()
 	if err != nil {
 		cancel()
+		slog.Warn("session launch or routing failure", "region", region.Code)
 		return browser.Session{}, err
 	}
 	if ctx.Err() != nil || life.Err() != nil {
@@ -113,8 +119,17 @@ func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Sess
 		_ = handle.Close()
 		return browser.Session{}, ErrUnavailable
 	}
-	session := browser.Session{ID: id, URL: validated, Region: region.Code, Status: "ready", Mode: "local", CreatedAt: created, ExpiresAt: created.Add(s.options.Timeout), Width: browser.Width, Height: browser.Height, Message: "Local browsing mode — geographic routing is not active yet."}
-	entry := &Entry{Session: session, Handle: handle, tokenHash: sha256.Sum256([]byte(token)), done: make(chan struct{}), cancel: cancel, disconnectedAt: time.Now()}
+	session := browser.Session{ID: id, URL: validated, Region: region.Code, Status: "ready", Mode: "local", CreatedAt: created, LastActivity: created, ExpiresAt: created.Add(s.options.Timeout), Width: browser.Width, Height: browser.Height, Message: routing.LocalMessage}
+	session.Routing = routing.Status{Mode: "local", Status: "local"}
+	if routed, ok := handle.(interface{ RoutingStatus() routing.Status }); ok {
+		session.Routing = routed.RoutingStatus()
+		session.Mode = session.Routing.Mode
+	}
+	if session.Routing.Status == "verified" {
+		session.Message = "Regional routing verified: " + session.Routing.Region + " · " + session.Routing.IP
+	}
+	slog.Info("session created", "id", id, "region", region.Code, "routing", session.Routing.Status)
+	entry := &Entry{lastActivity: created, Session: session, Handle: handle, tokenHash: sha256.Sum256([]byte(token)), done: make(chan struct{}), cancel: cancel, disconnectedAt: time.Now()}
 	s.mu.Lock()
 	if s.ctx.Err() != nil {
 		s.mu.Unlock()
@@ -181,7 +196,9 @@ func (s *Service) Get(id, token string) (browser.Session, error) {
 	if err != nil {
 		return browser.Session{}, err
 	}
-	return entry.Session, nil
+	metadata := entry.Session
+	metadata.LastActivity = entry.lastActivity
+	return metadata, nil
 }
 func (s *Service) Acquire(id, token string) (*Entry, error) {
 	s.mu.Lock()
@@ -194,6 +211,7 @@ func (s *Service) Acquire(id, token string) (*Entry, error) {
 		return nil, ErrConnected
 	}
 	entry.connected = true
+	entry.lastActivity = time.Now().UTC()
 	return entry, nil
 }
 func (s *Service) Release(entry *Entry) {
@@ -229,6 +247,7 @@ func (s *Service) remove(entry *Entry, reason string) {
 		close(entry.done)
 	}
 	s.mu.Unlock()
+	slog.Info("session closed", "id", entry.Session.ID, "reason", reason)
 	entry.cancel()
 	_ = entry.Handle.Close()
 	s.mu.Lock()
@@ -251,7 +270,14 @@ func (s *Service) Control(ctx context.Context, entry *Entry, command browser.Com
 		}
 		command.URL = validated
 	}
-	return entry.Handle.Control(ctx, command)
+	s.mu.Lock()
+	entry.lastActivity = time.Now().UTC()
+	s.mu.Unlock()
+	err := entry.Handle.Control(ctx, command)
+	if err != nil && (command.Type == "navigate" || command.Type == "reload" || command.Type == "back" || command.Type == "forward") {
+		slog.Warn("navigation failure", "id", entry.Session.ID)
+	}
+	return err
 }
 func (s *Service) Close() {
 	s.mu.Lock()
@@ -265,4 +291,11 @@ func randomHex(size int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(data), nil
+}
+
+func (s *Service) Mode() string {
+	if s.options.RoutingMode == "provider" {
+		return "provider"
+	}
+	return "local"
 }

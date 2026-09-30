@@ -37,8 +37,15 @@ export class Viewer {
     this.address.value = session.url;
     this.context.fillStyle = '#ffffff';
     this.context.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    document.querySelector('#browser-region').textContent = `${session.region} · local Chromium`;
-    document.querySelector('#browser-expires').textContent = `Expires ${new Date(session.expires_at).toLocaleTimeString()}`;
+    document.querySelector('#browser-region').textContent = `${session.region} · ${session.mode} routing`;
+    document.querySelector('.viewer-note').textContent = session.message + ' Click the display to type; Escape returns keyboard focus.';
+    clearInterval(this.countdownTimer);
+    const countdown = () => {
+      const seconds = Math.max(0, Math.ceil((new Date(session.expires_at) - Date.now()) / 1000));
+      document.querySelector('#browser-expires').textContent = `${seconds < 60 ? 'Expiring soon · ' : ''}${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} remaining`;
+    };
+    countdown();
+    this.countdownTimer = setInterval(countdown, 1000);
     this.connect();
     clearTimeout(this.expiryTimer);
     this.expiryTimer = setTimeout(() => this.finish('Session expired. Open a new browser to continue.'), Math.max(0, new Date(session.expires_at) - Date.now()));
@@ -110,6 +117,7 @@ export class Viewer {
     this.stopped = true;
     this.ready = false;
     clearTimeout(this.reconnectTimer);
+    clearInterval(this.countdownTimer);
     clearTimeout(this.expiryTimer);
     this.socket?.close();
     this.fields.disabled = true;

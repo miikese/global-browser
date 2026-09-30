@@ -3,14 +3,24 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"github.com/chromedp/cdproto/runtime"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/chromedp/chromedp"
 )
 
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "smoke test failed:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	base := "http://127.0.0.1:8080"
 	if len(os.Args) > 1 {
 		base = os.Args[1]
@@ -23,8 +33,29 @@ func main() {
 	defer stop()
 	ctx, cancel := chromedp.NewContext(allocator)
 	defer cancel()
-	ctx, deadline := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, deadline := context.WithTimeout(ctx, 4*time.Minute)
 	defer deadline()
+	var exceptions atomic.Int32
+	chromedp.ListenTarget(ctx, func(event any) {
+		if _, ok := event.(*runtime.EventExceptionThrown); ok {
+			exceptions.Add(1)
+		}
+	})
+	fixture := `<html><title>Interaction fixture</title><body style="margin:0;height:3000px" onscroll="document.title='Scrolled'"><input style="position:absolute;left:0;top:0;width:300px;height:60px" oninput="document.title='Typed '+this.value"><button style="position:absolute;left:0;top:100px;width:300px;height:60px" onclick="document.title='Clicked'">Click</button></body></html>`
+	fixtureURL := "https://httpbin.org/base64/" + base64.StdEncoding.EncodeToString([]byte(fixture))
+	click := func(x, y int) chromedp.Action {
+		return chromedp.ActionFunc(func(ctx context.Context) error {
+			var point struct {
+				X float64 `json:"x"`
+				Y float64 `json:"y"`
+			}
+			if err := chromedp.Evaluate(fmt.Sprintf(`(()=>{const c=document.querySelector('#browser-screen');c.scrollIntoView({block:'center'});const r=c.getBoundingClientRect();return {x:r.left+%d*r.width/1280,y:r.top+%d*r.height/800};})()`, x, y), &point).Do(ctx); err != nil {
+				return err
+			}
+			return chromedp.MouseClickXY(point.X, point.Y).Do(ctx)
+		})
+	}
+
 	var png []byte
 	steps := chromedp.Tasks{
 		chromedp.EmulateViewport(1440, 1000),
@@ -32,7 +63,7 @@ func main() {
 		chromedp.WaitEnabled("#open-button", chromedp.ByQuery),
 		chromedp.SendKeys("#url", "https://example.com", chromedp.ByQuery),
 		chromedp.Click("#open-button", chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('#browser-title').textContent === 'Example Domain'`, nil, chromedp.WithPollingTimeout(60*time.Second)),
+		chromedp.Poll(`document.querySelector('#browser-title').textContent === 'Example Domain'`, nil, chromedp.WithPollingTimeout(75*time.Second)),
 		chromedp.Poll(`document.querySelector('#browser-status').textContent.startsWith('Connected')`, nil),
 		chromedp.ActionFunc(func(context.Context) error {
 			fmt.Println("PASS real Chromium session and live image stream")
@@ -40,7 +71,7 @@ func main() {
 		}),
 		chromedp.SetValue("#browser-url", "https://example.org", chromedp.ByQuery),
 		chromedp.Click(`#navigation-form button[type="submit"]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('#browser-url').value === 'https://example.org/'`, nil, chromedp.WithPollingTimeout(40*time.Second)),
+		chromedp.Poll(`document.querySelector('#browser-url').value === 'https://example.org/'`, nil, chromedp.WithPollingTimeout(65*time.Second)),
 		chromedp.Click("#browser-back", chromedp.ByQuery),
 		chromedp.Poll(`document.querySelector('#browser-url').value === 'https://example.com/'`, nil),
 		chromedp.Click("#browser-forward", chromedp.ByQuery),
@@ -48,6 +79,20 @@ func main() {
 		chromedp.Click("#browser-reload", chromedp.ByQuery),
 		chromedp.Poll(`document.querySelector('#browser-status').textContent.startsWith('Connected')`, nil),
 		chromedp.ActionFunc(func(context.Context) error { fmt.Println("PASS navigation, back, forward and reload"); return nil }),
+		chromedp.SetValue("#browser-url", fixtureURL, chromedp.ByQuery),
+		chromedp.Click(`#navigation-form button[type="submit"]`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#browser-title').textContent === 'Interaction fixture'`, nil, chromedp.WithPollingTimeout(65*time.Second)),
+		click(100, 130),
+		chromedp.Poll(`document.querySelector('#browser-title').textContent === 'Clicked'`, nil),
+		click(100, 30),
+		chromedp.KeyEvent("Hello"),
+		chromedp.Poll(`document.querySelector('#browser-title').textContent === 'Typed Hello'`, nil),
+		chromedp.Evaluate(`document.querySelector('#browser-screen').dispatchEvent(new WheelEvent('wheel',{deltaY:600,clientX:300,clientY:300}))`, nil),
+		chromedp.Poll(`document.querySelector('#browser-title').textContent === 'Scrolled'`, nil),
+		chromedp.ActionFunc(func(context.Context) error { fmt.Println("PASS remote click, typing and scrolling"); return nil }),
+		chromedp.SetValue("#browser-url", "https://example.com", chromedp.ByQuery),
+		chromedp.Click(`#navigation-form button[type="submit"]`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#browser-title').textContent === 'Example Domain'`, nil),
 		chromedp.SetValue("#browser-url", "http://127.0.0.1", chromedp.ByQuery),
 		chromedp.Click(`#navigation-form button[type="submit"]`, chromedp.ByQuery),
 		chromedp.Poll(`document.querySelector('#browser-status').textContent.includes('blocked')`, nil),
@@ -59,10 +104,19 @@ func main() {
 		chromedp.ActionFunc(func(context.Context) error { return os.WriteFile("/tmp/global-browser-smoke.png", png, 0600) }),
 		chromedp.Click("#end-session", chromedp.ByQuery),
 		chromedp.Poll(`document.querySelector('#status-badge').textContent === 'Closed'`, nil),
-		chromedp.ActionFunc(func(context.Context) error { fmt.Println("PASS explicit session cleanup"); return nil }),
+		chromedp.ActionFunc(func(context.Context) error {
+			fmt.Println("PASS explicit session cleanup")
+			if exceptions.Load() != 0 {
+				return fmt.Errorf("frontend JavaScript exceptions: %d", exceptions.Load())
+			}
+			fmt.Println("PASS no frontend JavaScript exceptions")
+			return nil
+		}),
 	}
 	if err := chromedp.Run(ctx, steps); err != nil {
-		fmt.Fprintln(os.Stderr, "smoke test failed:", err)
-		os.Exit(1)
+		var status string
+		_ = chromedp.Run(ctx, chromedp.Text("#status-message", &status, chromedp.ByQuery))
+		return fmt.Errorf("%w (frontend: %s)", err, status)
 	}
+	return nil
 }

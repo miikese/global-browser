@@ -1,8 +1,8 @@
-# Global Browser — Phase 3
+# Global Browser — MVP
 
 A Go application with isolated local Chromium sessions and a plain HTML/CSS/JavaScript browser viewer. Enter a public URL, choose a configured region, and control the browser through streamed images and a protected WebSocket.
 
-**Local browsing mode — geographic routing is not active yet.** Selecting a country records a preference; it does not change the browser's IP address. Phase 4 has not been implemented.
+**Local routing is the default.** Selecting a country does not change the external IP until authorized regional infrastructure is configured and outbound verification passes. The configurable provider implementation is included; no live provider credentials are bundled.
 
 ## Start locally
 
@@ -78,7 +78,7 @@ Go does not automatically load `.env`. Export settings or prefix the command. `.
 
 Four Chromium sessions may be too much for a small laptop. Set `MAX_SESSIONS=1` when resources are limited. Each process needs memory in addition to the Go server; the local session limit is not an OS resource quota.
 
-The 11 initial countries remain **US, GB, CA, DE, FR, NL, JP, SG, AU, ZA, NG**. Add/disable entries in `configs/regions.json` and restart. Country code, display name, enabled flag, gateway label and timezone hints stay configuration-driven. Gateway labels are unused routing metadata. Timezone/locale only suggests a country; it is not physical-location evidence, and manual selection always works.
+The 11 initial countries remain **US, GB, CA, DE, FR, NL, JP, SG, AU, ZA, NG**. Add/disable entries in `configs/regions.json` and restart. Country code, display name, enabled flag, gateway label and timezone hints stay configuration-driven. Gateway labels select environment-configured egress infrastructure in provider mode. Timezone/locale only suggests a country; it is not physical-location evidence, and manual selection always works.
 
 ## Architecture
 
@@ -110,7 +110,7 @@ The viewer receives 1280×800 JPEG frames, at up to four frames per second. It a
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /api/health` | `{"status":"ok","mode":"local"}`; process liveness |
+| `GET /api/health` | `{"status":"ok","mode":"local"}` (or provider); process liveness |
 | `GET /api/regions` | Registry, default region and local mode |
 | `POST /api/sessions` | Accepts only `url` and `region`; returns 201 after initial navigation |
 | `GET /api/sessions/{id}` | Session metadata; requires `Authorization: Bearer <token>` |
@@ -181,14 +181,54 @@ With the application running, an opt-in real-browser smoke check is:
 BROWSER_PATH=/opt/google/chrome/chrome go run ./scripts/smoke http://127.0.0.1:8080
 ```
 
-It launches a temporary frontend browser, creates a real worker session, checks the live display, rejects a private URL, reloads the frontend to reconnect, and ends the session. It contacts `example.com` and saves a local screenshot to `/tmp/global-browser-smoke.png`. Use a native Chromium executable for `BROWSER_PATH` on Debian. The check needs enough memory for the frontend browser and worker together.
+It launches a temporary frontend browser, creates a real worker session, checks the live display, rejects a private URL, reloads the frontend to reconnect, and ends the session. It contacts `example.com`, `example.org`, and an HTML interaction fixture served by `httpbin.org`, and saves a local screenshot to `/tmp/global-browser-smoke.png`. Use a native Chromium executable for `BROWSER_PATH` on Debian. The check needs enough memory for the frontend browser and worker together.
 
-## Limits and next phase
+## Limits
 
 The display is a low-frame-rate image stream, not video/audio streaming. There is one page per session; no tabs, downloads, uploads, clipboard readback, persistent profiles, extensions or media capture. Plain `ws://` website upgrades are blocked; `wss://` can use the TLS tunnel. Headless-incompatible sites, unsupported URL ports, certificate errors, sites requiring popups, and some browser keyboard shortcuts will not work. Large pasted text is limited. There is no semantic remote DOM for screen readers, full IME/mobile keyboard support, or guaranteed compatibility with every website.
 
 Sessions disappear on restart. Cleanup of the browser/profile is enforced by the namespace process lifetime, including parent death. A hard crash may leave an empty private host IPC directory under `/tmp`; normal shutdown removes it. Health reports server liveness, not a completed browser launch. CPU/memory quotas per individual session, public authentication, persistent observability and horizontal scaling are future work.
 
-**Stop after Phase 3.** Phase 4 should add one explicitly approved remote country worker with authenticated transport, a verified public egress location, worker health and a small integration test. Expand the existing region registry only as real infrastructure becomes available. Do not add accounts, subscriptions, payments, VPNs or multi-country scaling without a separate scope.
+The next deployment step is to configure one authorized HTTPS CONNECT gateway and test its actual regional egress. Remote browser-worker transport, accounts and multi-country infrastructure deployment remain outside this MVP.
 
 See [the Phase 3 handoff](docs/phase3-report.md) for the project tree, changed files, commands and verification results.
+
+## Configurable geographic routing
+
+`ROUTING_MODE=local` needs no credentials. The UI states: “Local routing mode — selected region does not change the external IP.” `ROUTING_MODE=provider` selects the region's `gateway_id` from `EGRESS_GATEWAYS`, an environment-only JSON object. Example using placeholders:
+
+```sh
+export ROUTING_MODE=provider
+export EGRESS_GATEWAYS='{"gateway-a":"https://USER:PASSWORD@proxy.example.com:443"}'
+export ROUTING_VERIFY_URL=https://ipapi.co/json/
+go run ./cmd/server
+```
+
+Replace placeholders with authorized infrastructure; URL-encode credential characters. Never commit real values. A gateway must implement **HTTPS CONNECT to IP literals on both ports 80 and 443**, with trusted TLS certificates. HTTP-only and SOCKS proxies are not supported. The proxy is trusted infrastructure, configured by the operator, and may be on a private network; page destinations remain public-only. Credentials go only to that gateway over TLS. They never enter Chromium, API responses, or application logs.
+
+`internal/routing.Provider` offers session configuration and region availability; `Router.HealthCheck` verifies egress. The same selected dialer handles verification and all browser HTTP/HTTPS connections through the existing sandbox bridge. Destination DNS is checked locally, all answers must be public, and CONNECT receives a pinned IP literal, preventing a proxy from re-resolving page hostnames. TLS to destination websites remains end-to-end with Chromium. Local DNS means region-specific DNS/CDN responses are not guaranteed.
+
+Before launching Chromium, the provider requests `ROUTING_VERIFY_URL` through the selected tunnel. The endpoint must return JSON `{"ip":"PUBLIC_IP","country_code":"JP"}` with the selected two-letter country code. The default is a third-party IP inspection service; its availability, rate limits and location accuracy affect verification. Redirects, private/invalid observations and mismatched countries fail closed with HTTP 503 `routing_failed`. There is no fallback to local routing. API/session UI show verified country and observed IP only on success. Missing gateway mappings also fail closed; all configured countries remain selectable in local mode.
+
+Verification is a **session-start observation**, not a guarantee that a rotating gateway will retain its IP. Use stable regional egress. An authorized VPS running a compatible gateway can use this same implementation. Remote browser workers can later implement `browser.Worker` without changing frontend control transport.
+
+The UI includes light/dark/system themes, loading/error messages, and a live expiration countdown. Session lifecycle logs contain IDs, region and cleanup reason, never tokens or visited form contents.
+
+See [the MVP verification report](docs/mvp-report.md) for this session's actual local test results and remaining limitations.
+
+For a resource-constrained machine, the settings used for the final complete browser run were:
+
+```sh
+MAX_SESSIONS=1 NAVIGATION_TIMEOUT=60s GOMAXPROCS=2 go run ./cmd/server
+# In a second terminal:
+GOMAXPROCS=2 GOMEMLIMIT=256MiB BROWSER_PATH=/opt/google/chrome/chrome go run ./scripts/smoke http://127.0.0.1:8080
+python3 scripts/check-local.py http://127.0.0.1:8080
+```
+
+To repeat the real abandoned-session cleanup check, start a separate server:
+
+```sh
+LISTEN_ADDR=127.0.0.1:8081 MAX_SESSIONS=1 NAVIGATION_TIMEOUT=60s SESSION_TIMEOUT=30s DISCONNECT_TIMEOUT=6s go run ./cmd/server
+# In another terminal:
+python3 scripts/check-local.py http://127.0.0.1:8081 --timeout-check
+```
