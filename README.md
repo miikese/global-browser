@@ -250,7 +250,16 @@ go run ./cmd/server
 
 Quote shell-special characters in `.env` values. Credentials are separate from proxy URLs, so the application encodes authentication without requiring URL-encoded passwords. Literal template credentials and malformed proxy URLs are rejected at startup. Remove country proxy lines you do not configure; selecting one of those countries returns `503 routing_failed` and never uses another country or a local route. Country entries remain visible in the selector. For Docker Compose, the same `.env` is passed through automatically; run `docker compose up --build` after replacing the placeholders.
 
-Each `<COUNTRY>_PROXY_SERVER` must be `http://host:port` or `https://host:port`, with an explicit port and no embedded credentials, path, query or fragment. Both website ports 80 and 443 use IP-pinned CONNECT tunnels. For `http://` proxies, proxy authentication and CONNECT metadata travel without TLS to Webshare; destination HTTPS remains encrypted end to end. An `https://` proxy requires a gateway that actually supports TLS with a trusted certificate.
+Each `<COUNTRY>_PROXY_SERVER` must be `http://host:port` or `https://host:port`, with an explicit port and no embedded credentials, path, query or fragment. Both website ports 80 and 443 use IP-pinned CONNECT tunnels. If one checked DNS address is unavailable (for example, the proxy rejects IPv6), the backend retries other checked addresses through the same selected gateway within the request timeout. A private DNS answer blocks the entire destination; authentication failures stop retries. For `http://` proxies, proxy authentication and CONNECT metadata travel without TLS to Webshare; destination HTTPS remains encrypted end to end. An `https://` proxy requires a gateway that actually supports TLS with a trusted certificate.
+
+If the configured inspection service returns HTTP 429, verification stays blocked. A compatible HTTPS endpoint returning `ip` and `country_code` can be tested as an explicit runtime override without editing the saved setting:
+
+```sh
+ROUTING_VERIFY_URL='https://ipwho.is/?fields=ip,country_code,success' ./scripts/test-proxy.sh
+ROUTING_VERIFY_URL='https://ipwho.is/?fields=ip,country_code,success' ./scripts/run-local.sh
+```
+
+The [IPWhois response format](https://ipwhois.io/documentation) supports those fields. The backend does not switch verification services automatically. A `MISMATCH` requires correcting the assigned region endpoint locally; do not weaken verification to accept another country.
 
 `ALLOW_LOCAL_ROUTING_FALLBACK=false` and `EGRESS_VERIFY_ENABLED=true` are enforced. Authentication failures, proxy outages, inspection errors, redirects and country mismatches prevent session creation. The API and UI report `webshare` mode and show the observed IP/country only after verification succeeds. Configuration examples contain placeholders; live Webshare routing requires your actual account settings and has not been verified by the automated fixtures.
 

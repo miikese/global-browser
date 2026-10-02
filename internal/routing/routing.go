@@ -181,11 +181,15 @@ func (r *Router) HealthCheck(ctx context.Context, dial DialFunc, region string) 
 		Country string `json:"country_code"`
 	}
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, 16384))
-	if resp.StatusCode != 200 || decoder.Decode(&observed) != nil || decoder.Decode(new(any)) != io.EOF || net.ParseIP(observed.IP) == nil || observed.Country != region {
+	if resp.StatusCode != 200 || decoder.Decode(&observed) != nil || decoder.Decode(new(any)) != io.EOF || net.ParseIP(observed.IP) == nil ||
+		len(observed.Country) != 2 || observed.Country[0] < 'A' || observed.Country[0] > 'Z' || observed.Country[1] < 'A' || observed.Country[1] > 'Z' {
 		return Status{}, ErrVerification
 	}
 	if _, err := r.validator.Validate(ctx, "https://"+net.JoinHostPort(observed.IP, "443")); err != nil {
 		return Status{}, ErrVerification
+	}
+	if observed.Country != region {
+		return Status{}, fmt.Errorf("%w: MISMATCH (selected %s, observed %s)", ErrVerification, region, observed.Country)
 	}
 	return Status{Mode: r.mode, Status: "verified", IP: observed.IP, Region: observed.Country}, nil
 }
@@ -205,6 +209,27 @@ func (r *Router) dial(ctx context.Context, proxy *url.URL, address string) (net.
 	if err != nil {
 		return nil, err
 	}
+	// DNS can prefer IPv6 even when the configured proxy only supports IPv4.
+	// Retry only previously validated IPs through the same selected gateway.
+	// Never ask the proxy to resolve a hostname or switch to a direct route.
+	var last error
+	for _, ip := range ips {
+		conn, err := r.connectPinned(ctx, proxy, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		last = err
+		if errors.Is(err, ErrAuthentication) || ctx.Err() != nil {
+			break
+		}
+	}
+	if last == nil {
+		last = ErrUnavailable
+	}
+	return nil, last
+}
+
+func (r *Router) connectPinned(ctx context.Context, proxy *url.URL, target string) (net.Conn, error) {
 	proxyAddr := proxy.Host
 	if proxy.Port() == "" {
 		proxyAddr = net.JoinHostPort(proxy.Hostname(), "443")
@@ -234,7 +259,6 @@ func (r *Router) dial(ctx context.Context, proxy *url.URL, address string) (net.
 	}()
 	deadline, _ := ctx.Deadline()
 	conn.SetDeadline(deadline)
-	target := net.JoinHostPort(ips[0].String(), port)
 	req := &http.Request{Method: "CONNECT", URL: &url.URL{Opaque: target}, Host: target, Header: make(http.Header)}
 	if proxy.User != nil {
 		password, _ := proxy.User.Password()

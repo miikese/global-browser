@@ -10,10 +10,83 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
+
+	"global-browser/internal/security"
 )
+
+type multipleAddresses struct{ private bool }
+
+func (m multipleAddresses) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	ips := []netip.Addr{netip.MustParseAddr("2606:4700:10::6814:2c85"), netip.MustParseAddr("8.8.8.8")}
+	if m.private {
+		ips = append(ips, netip.MustParseAddr("127.0.0.1"))
+	}
+	return ips, nil
+}
+
+func TestWebshareRetriesValidatedAddressesThroughSameGateway(t *testing.T) {
+	for _, authenticate := range []bool{true, false} {
+		opts := webshareOptions()
+		router, err := NewWithOptions(opts, security.NewValidator(multipleAddresses{}, time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempts := make(chan string, 2)
+		router.gatewayDial = func(ctx context.Context, _, gateway string) (net.Conn, error) {
+			if gateway != "proxy.example.com:8080" {
+				t.Error("retry switched gateways")
+			}
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				req, err := http.ReadRequest(bufio.NewReader(server))
+				if err != nil {
+					return
+				}
+				attempts <- req.Host
+				switch {
+				case !authenticate:
+					fmt.Fprint(server, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+				case strings.HasPrefix(req.Host, "["):
+					fmt.Fprint(server, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+				default:
+					fmt.Fprint(server, "HTTP/1.1 200 Connection Established\r\n\r\n")
+					io.Copy(io.Discard, server)
+				}
+			}()
+			return client, nil
+		}
+		conn, err := router.dial(context.Background(), router.gateways["JP"], "website.example.com:443")
+		if authenticate {
+			if err != nil {
+				t.Fatal("IPv4 retry failed", err)
+			}
+			conn.Close()
+			if len(attempts) != 2 || <-attempts != "[2606:4700:10::6814:2c85]:443" || <-attempts != "8.8.8.8:443" {
+				t.Fatal("retry did not use the checked IPs in order")
+			}
+		} else if !errors.Is(err, ErrAuthentication) || len(attempts) != 1 {
+			t.Fatal("authentication failure retried or misclassified")
+		}
+	}
+	// A private answer invalidates the complete DNS result before any dial.
+	opts := webshareOptions()
+	router, err := NewWithOptions(opts, security.NewValidator(multipleAddresses{private: true}, time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.gatewayDial = func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("mixed public/private DNS response reached a gateway")
+		return nil, nil
+	}
+	if _, err := router.dial(context.Background(), router.gateways["JP"], "website.example.com:443"); !errors.Is(err, security.ErrBlocked) {
+		t.Fatal("unsafe DNS answer accepted", err)
+	}
+}
 
 func webshareOptions() Options {
 	return Options{
@@ -198,6 +271,9 @@ func TestWebshareFailsClosed(t *testing.T) {
 			}
 			if errors.Is(err, ErrAuthentication) != (tc.connectStatus == 407) {
 				t.Fatal("HTTP 407 authentication failure was not classified correctly")
+			}
+			if strings.Contains(err.Error(), "MISMATCH") != (tc.name == "country mismatch") {
+				t.Fatal("country mismatch was not reported accurately")
 			}
 			if router.RegionAvailable("US") {
 				t.Fatal("unconfigured country marked available")
