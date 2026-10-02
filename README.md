@@ -2,7 +2,7 @@
 
 A Go application with isolated local Chromium sessions and a plain HTML/CSS/JavaScript browser viewer. Enter a public URL, choose a configured region, and control the browser through streamed images and a protected WebSocket.
 
-**Local routing is the default.** Selecting a country does not change the external IP until authorized regional infrastructure is configured and outbound verification passes. The configurable provider implementation is included; no live provider credentials are bundled.
+**Local routing is the default.** Selecting a country does not change the external IP until authorized regional infrastructure is configured and outbound verification passes. Generic HTTPS gateways and Webshare country proxies are supported; no live provider credentials are bundled.
 
 ## Start locally
 
@@ -72,13 +72,22 @@ Go does not automatically load `.env`. Export settings or prefix the command. `.
 | `SESSION_TIMEOUT` | `15m` | Absolute lifetime, at most 24 hours |
 | `DISCONNECT_TIMEOUT` | `1m` | Reconnect grace / initial connection deadline, at most 10 minutes |
 | `NAVIGATION_TIMEOUT` | `30s` | Positive, at most one minute |
+| `REQUEST_TIMEOUT` | `30s` | Verification, proxy connection setup, and plain HTTP egress requests; at most one minute. Established HTTPS tunnels last until the session ends or a peer closes them |
 | `MAX_SESSIONS` | `4` | 1–32, including workers still launching or shutting down |
 | `BROWSER_PATH` | Auto-detect | Native Chrome/Chromium executable under `/usr` or `/opt` |
 | `PORT` | `8080` | Compose host port only |
+| `ROUTING_MODE` | `local` | `local`, `provider`, or `webshare` |
+| `WEBSHARE_USERNAME`, `WEBSHARE_PASSWORD` | Unset | Required proxy credentials in Webshare mode |
+| `<COUNTRY>_PROXY_SERVER` | Unset | Webshare proxy URL, e.g. `JP_PROXY_SERVER=http://IP:PORT`; country code selects the route |
+| `ROUTING_VERIFY_URL` | `https://ipapi.co/json/` | Public HTTPS inspection endpoint returning `ip` and `country_code` |
+| `ALLOW_LOCAL_ROUTING_FALLBACK` | `false` | Must remain false; failed regional routing blocks the session |
+| `EGRESS_VERIFY_ENABLED` | `true` | Must remain true; verification cannot be disabled |
+
+Numeric aliases are supported: `SESSION_TIMEOUT_MINUTES`, `NAVIGATION_TIMEOUT_SECONDS`, `REQUEST_TIMEOUT_SECONDS`, and `MAX_BROWSER_SESSIONS`. They accept positive whole numbers with the same limits as the original settings. If both names for a setting are supplied, their values must agree. The [Webshare example](configs/webshare.env.example) sets a 15-minute session lifetime, five sessions, and 30-second navigation/request timeouts.
 
 Four Chromium sessions may be too much for a small laptop. Set `MAX_SESSIONS=1` when resources are limited. Each process needs memory in addition to the Go server; the local session limit is not an OS resource quota.
 
-The 11 initial countries remain **US, GB, CA, DE, FR, NL, JP, SG, AU, ZA, NG**. Add/disable entries in `configs/regions.json` and restart. Country code, display name, enabled flag, gateway label and timezone hints stay configuration-driven. Gateway labels select environment-configured egress infrastructure in provider mode. Timezone/locale only suggests a country; it is not physical-location evidence, and manual selection always works.
+The configured countries are **US, GB, CA, DE, ES, PL, FR, NL, JP, SG, AU, ZA, NG**. Add/disable entries in `configs/regions.json` and restart. Country code, display name, enabled flag, gateway label and timezone hints stay configuration-driven. Gateway labels select environment-configured egress infrastructure in provider mode; Webshare mode uses country codes directly. Timezone/locale only suggests a country; it is not physical-location evidence, and manual selection always works.
 
 ## Architecture
 
@@ -110,7 +119,7 @@ The viewer receives 1280×800 JPEG frames, at up to four frames per second. It a
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /api/health` | `{"status":"ok","mode":"local"}` (or provider); process liveness |
+| `GET /api/health` | `{"status":"ok","mode":"local"}` (or provider/webshare); process liveness |
 | `GET /api/regions` | Registry, default region and local mode |
 | `POST /api/sessions` | Accepts only `url` and `region`; returns 201 after initial navigation |
 | `GET /api/sessions/{id}` | Session metadata; requires `Authorization: Bearer <token>` |
@@ -204,7 +213,46 @@ export ROUTING_VERIFY_URL=https://ipapi.co/json/
 go run ./cmd/server
 ```
 
-Replace placeholders with authorized infrastructure; URL-encode credential characters. Never commit real values. A gateway must implement **HTTPS CONNECT to IP literals on both ports 80 and 443**, with trusted TLS certificates. HTTP-only and SOCKS proxies are not supported. The proxy is trusted infrastructure, configured by the operator, and may be on a private network; page destinations remain public-only. Credentials go only to that gateway over TLS. They never enter Chromium, API responses, or application logs.
+Replace placeholders with authorized infrastructure; URL-encode credential characters. Never commit real values. A generic provider gateway must implement **HTTPS CONNECT to IP literals on both ports 80 and 443**, with trusted TLS certificates. HTTP proxies are accepted in Webshare mode; SOCKS proxies are not supported. The proxy is trusted infrastructure, configured by the operator, and may be on a private network; page destinations remain public-only. Generic provider credentials go only to that gateway over TLS. They never enter Chromium, API responses, or application logs.
+
+### Webshare country proxies
+
+Webshare mode accepts the per-country settings in [configs/webshare.env.example](configs/webshare.env.example). Use static Direct connection addresses and the shared proxy username/password from your Webshare account. Webshare documents this format in its [connection types guide](https://help.webshare.io/en/articles/8375305-understanding-proxy-connection-types-direct-rotating-and-backbone). No Webshare API key is needed.
+
+The recommended local setup uses Python 3 and Bash, plus curl for diagnostics:
+
+```sh
+./scripts/configure-webshare.sh
+./scripts/test-proxy.sh
+./scripts/run-local.sh
+```
+
+Enter credentials only in your own terminal. The setup helper hides the password, validates Direct proxy endpoints, preserves unrelated `.env` settings, and atomically saves `.env` with permissions `600`. Enter skips a country, clearing its existing endpoint. If `.env` is missing, the helper starts with `.env.example`. Real credentials never belong in examples or Git. The launcher reads `.env` assignments as data without executing shell expressions; exported environment variables take precedence. Use single-quoted values for literal shell-special characters. Variable expansion and multiline values are unsupported. Go itself still does not load `.env`.
+
+`REGION=JP ./scripts/test-proxy.sh` tests one country; omitting `REGION` tests all configured countries and reports missing entries. Its states are `VERIFIED`, `MISMATCH`, `AUTH_FAILED`, `CONNECTION_FAILED`, and `UNCONFIGURED`. The diagnostic uses CONNECT, requires a public IP and matching country, refuses redirects, ignores curl configuration files and direct-connect exclusions, and passes credentials through stdin rather than process arguments. Diagnostic success is preliminary: actual browser sessions independently verify the same IP-pinned route used by Chromium before navigating. They display selected region, routing mode, observed IP/country, verification, state, and countdown.
+
+With the Webshare server running, `python3 scripts/check-webshare.py` creates and ends an actual Chromium session for every configured enabled country, checks verified routing metadata, confirms unconfigured countries fail closed, and tests unsafe destinations. It refuses a local-mode preview. Use `BROWSER_PATH=/opt/google/chrome/chrome go run ./scripts/smoke` separately to exercise the existing frontend controls with its selected region configured.
+
+HTTP 407 means `AUTH_FAILED`, never a verified route. Check that the username/password are the current **Direct proxy credentials**, the endpoint belongs to your allocated list, and values have no accidental whitespace or line breaks. Rerun the setup helper locally to correct them. Do not paste credentials into logs or chat. Other configured countries can still be tested when one fails. An absent country endpoint produces “geographic routing for this region is not configured,” with no local fallback. The server refuses startup when Webshare credentials or all endpoints are missing; run the setup helper first.
+
+For an explicitly local preview while credentials are pending, use `ROUTING_MODE=local ./scripts/run-local.sh`. This command overrides only that process and leaves the saved Webshare configuration intact. Local mode does not claim geographic routing.
+
+The manual export approach is also available for trusted shell-compatible `.env` files:
+
+```sh
+cp configs/webshare.env.example .env
+# Edit .env with real credentials and IP:port addresses before continuing.
+set -a
+. ./.env
+set +a
+go run ./cmd/server
+```
+
+Quote shell-special characters in `.env` values. Credentials are separate from proxy URLs, so the application encodes authentication without requiring URL-encoded passwords. Literal template credentials and malformed proxy URLs are rejected at startup. Remove country proxy lines you do not configure; selecting one of those countries returns `503 routing_failed` and never uses another country or a local route. Country entries remain visible in the selector. For Docker Compose, the same `.env` is passed through automatically; run `docker compose up --build` after replacing the placeholders.
+
+Each `<COUNTRY>_PROXY_SERVER` must be `http://host:port` or `https://host:port`, with an explicit port and no embedded credentials, path, query or fragment. Both website ports 80 and 443 use IP-pinned CONNECT tunnels. For `http://` proxies, proxy authentication and CONNECT metadata travel without TLS to Webshare; destination HTTPS remains encrypted end to end. An `https://` proxy requires a gateway that actually supports TLS with a trusted certificate.
+
+`ALLOW_LOCAL_ROUTING_FALLBACK=false` and `EGRESS_VERIFY_ENABLED=true` are enforced. Authentication failures, proxy outages, inspection errors, redirects and country mismatches prevent session creation. The API and UI report `webshare` mode and show the observed IP/country only after verification succeeds. Configuration examples contain placeholders; live Webshare routing requires your actual account settings and has not been verified by the automated fixtures.
 
 `internal/routing.Provider` offers session configuration and region availability; `Router.HealthCheck` verifies egress. The same selected dialer handles verification and all browser HTTP/HTTPS connections through the existing sandbox bridge. Destination DNS is checked locally, all answers must be public, and CONNECT receives a pinned IP literal, preventing a proxy from re-resolving page hostnames. TLS to destination websites remains end-to-end with Chromium. Local DNS means region-specific DNS/CDN responses are not guaranteed.
 

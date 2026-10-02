@@ -12,6 +12,7 @@ import (
 
 	"global-browser/internal/browser"
 	"global-browser/internal/regions"
+	"global-browser/internal/routing"
 	"global-browser/internal/security"
 	"global-browser/internal/sessions"
 )
@@ -20,6 +21,73 @@ type testResolver struct{}
 
 func (testResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
 	return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+}
+
+type routedTestWorker struct {
+	status routing.Status
+	err    error
+}
+type routedTestHandle struct {
+	browser.Handle
+	status routing.Status
+}
+
+func (h routedTestHandle) RoutingStatus() routing.Status { return h.status }
+func (w routedTestWorker) Open(ctx context.Context, req browser.Request) (browser.Handle, error) {
+	if w.err != nil {
+		return nil, w.err
+	}
+	h, err := (browser.Mock{}).Open(ctx, req)
+	return routedTestHandle{Handle: h, status: w.status}, err
+}
+
+func TestRegionalModeAndFailures(t *testing.T) {
+	for _, mode := range []string{"provider", "webshare"} {
+		for _, tc := range []struct {
+			name   string
+			status routing.Status
+			err    error
+			want   int
+		}{
+			{"verified", routing.Status{Mode: mode, Status: "verified", IP: "8.8.8.8", Region: "JP"}, nil, 201},
+			{"missing proxy", routing.Status{}, routing.ErrUnavailable, 503},
+			{"failed verification", routing.Status{}, routing.ErrVerification, 503},
+			{"local fallback", routing.Status{Mode: "local", Status: "local"}, nil, 503},
+			{"wrong country", routing.Status{Mode: mode, Status: "verified", IP: "8.8.8.8", Region: "US"}, nil, 503},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				registry, err := regions.Load("../../configs/regions.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				service := sessions.New(registry, security.NewValidator(testResolver{}, time.Second), routedTestWorker{status: tc.status, err: tc.err}, sessions.Options{
+					Timeout: time.Minute, DisconnectTimeout: time.Minute, MaxSessions: 1, RoutingMode: mode,
+				})
+				defer service.Close()
+				h := New(registry, service, "US")
+				for _, endpoint := range []string{"/api/health", "/api/regions"} {
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, httptest.NewRequest("GET", endpoint, nil))
+					if w.Code != 200 || !strings.Contains(w.Body.String(), `"mode":"`+mode+`"`) {
+						t.Fatal("routing mode not reported")
+					}
+				}
+				req := httptest.NewRequest("POST", "/api/sessions", strings.NewReader(`{"url":"https://example.com","region":"JP"}`))
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req)
+				if w.Code != tc.want {
+					t.Fatalf("got %d, expected %d", w.Code, tc.want)
+				}
+				if tc.want == 503 && !strings.Contains(w.Body.String(), `"code":"routing_failed"`) {
+					t.Fatal("routing error not reported")
+				}
+				if tc.want == 201 && (!strings.Contains(w.Body.String(), `"mode":"`+mode+`"`) || !strings.Contains(w.Body.String(), `"observed_region":"JP"`)) {
+					t.Fatal("verified session routing not reported")
+				}
+			})
+		}
+	}
 }
 
 func testHandler(t *testing.T) http.Handler {

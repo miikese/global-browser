@@ -30,6 +30,7 @@ var ErrNavigation = errors.New("navigation failed; the website may be unavailabl
 
 type Local struct {
 	Routing                     routing.Provider
+	RequestTimeout              time.Duration
 	validator                   *security.Validator
 	executable, chrome, sandbox string
 	navigationTimeout           time.Duration
@@ -79,7 +80,7 @@ func (l *Local) Open(ctx context.Context, request browser.Request) (browser.Hand
 		return nil, err
 	}
 	life, cancel := context.WithCancel(ctx)
-	proxy, err := egress.StartWithDial(life, filepath.Join(dir, "egress.sock"), l.validator, route.Dial)
+	proxy, err := egress.StartWithTimeout(life, filepath.Join(dir, "egress.sock"), l.validator, route.Dial, l.RequestTimeout)
 	if err != nil {
 		cancel()
 		os.RemoveAll(dir)

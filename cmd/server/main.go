@@ -58,15 +58,20 @@ func run(logger *slog.Logger) error {
 	// results when one query encounters a temporary failure.
 	resolver := &net.Resolver{PreferGo: true, StrictErrors: true}
 	validator := security.NewValidator(resolver, cfg.DNSTimeout)
+	router, err := routing.NewWithOptions(routing.Options{
+		Mode: cfg.RoutingMode, EgressGateways: cfg.EgressGateways, VerifyURL: cfg.RoutingVerifyURL,
+		WebshareUsername: cfg.WebshareUsername, WebsharePassword: cfg.WebsharePassword,
+		ProxyServers: cfg.ProxyServers, RequestTimeout: cfg.RequestTimeout,
+	}, validator)
+	if err != nil {
+		return err
+	}
 	localWorker, err := worker.NewLocal(validator, cfg.BrowserPath, cfg.NavigationTimeout)
 	if err != nil {
 		return err
 	}
-	router, err := routing.New(cfg.RoutingMode, cfg.EgressGateways, cfg.RoutingVerifyURL, validator)
-	if err != nil {
-		return err
-	}
 	localWorker.Routing = router
+	localWorker.RequestTimeout = cfg.RequestTimeout
 	service := sessions.New(registry, validator, localWorker, sessions.Options{Timeout: cfg.SessionTimeout, DisconnectTimeout: cfg.DisconnectTimeout, MaxSessions: cfg.MaxSessions, RoutingMode: cfg.RoutingMode})
 	defer service.Close()
 	server := &http.Server{

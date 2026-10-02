@@ -10,10 +10,10 @@ func TestConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.All()) != 11 {
-		t.Fatalf("expected 11 example regions, got %d", len(r.All()))
+	if len(r.All()) != 13 {
+		t.Fatalf("expected 13 example regions, got %d", len(r.All()))
 	}
-	for code, gateway := range map[string]string{"US": "gateway-a", "GB": "gateway-b", "JP": "gateway-c", "ZA": "gateway-d", "NG": "gateway-e"} {
+	for code, gateway := range map[string]string{"US": "gateway-a", "GB": "gateway-b", "JP": "gateway-c", "ZA": "gateway-d", "NG": "gateway-e", "ES": "webshare-es", "PL": "webshare-pl"} {
 		entry, ok := r.Enabled(code)
 		if !ok || entry.GatewayID != gateway {
 			t.Errorf("incorrect mapping for %s", code)

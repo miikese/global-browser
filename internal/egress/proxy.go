@@ -16,13 +16,14 @@ import (
 )
 
 type Proxy struct {
-	validator   *security.Validator
-	dial        func(context.Context, string, string) (net.Conn, error)
-	transport   *http.Transport
-	server      *http.Server
-	mu          sync.Mutex
-	connections map[net.Conn]struct{}
-	slots       chan struct{}
+	validator      *security.Validator
+	dial           func(context.Context, string, string) (net.Conn, error)
+	transport      *http.Transport
+	server         *http.Server
+	mu             sync.Mutex
+	connections    map[net.Conn]struct{}
+	slots          chan struct{}
+	requestTimeout time.Duration
 }
 
 func Start(ctx context.Context, socket string, validator *security.Validator) (*Proxy, error) {
@@ -30,13 +31,20 @@ func Start(ctx context.Context, socket string, validator *security.Validator) (*
 }
 
 func StartWithDial(ctx context.Context, socket string, validator *security.Validator, dial func(context.Context, string, string) (net.Conn, error)) (*Proxy, error) {
+	return StartWithTimeout(ctx, socket, validator, dial, 30*time.Second)
+}
+
+func StartWithTimeout(ctx context.Context, socket string, validator *security.Validator, dial func(context.Context, string, string) (net.Conn, error), timeout time.Duration) (*Proxy, error) {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		return nil, err
 	}
-	p := &Proxy{validator: validator, connections: make(map[net.Conn]struct{}), slots: make(chan struct{}, 64)}
+	p := &Proxy{validator: validator, connections: make(map[net.Conn]struct{}), slots: make(chan struct{}, 64), requestTimeout: timeout}
 	p.dial = dial
-	p.transport = &http.Transport{DialContext: dial, MaxIdleConns: 32, MaxIdleConnsPerHost: 6, MaxConnsPerHost: 16, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 20 * time.Second, DisableCompression: true}
+	p.transport = &http.Transport{DialContext: dial, MaxIdleConns: 32, MaxIdleConnsPerHost: 6, MaxConnsPerHost: 16, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: timeout, DisableCompression: true}
 	p.server = &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10, BaseContext: func(net.Listener) context.Context { return ctx }, ConnState: func(c net.Conn, state http.ConnState) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -77,6 +85,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported destination", 403)
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), p.requestTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
 	normalized, err := p.validator.Validate(r.Context(), r.URL.String())
 	if err != nil {
 		http.Error(w, "destination blocked", 403)
@@ -110,7 +121,9 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "destination blocked", 403)
 		return
 	}
-	upstream, err := p.dial(r.Context(), "tcp", r.Host)
+	ctx, cancel := context.WithTimeout(r.Context(), p.requestTimeout)
+	defer cancel()
+	upstream, err := p.dial(ctx, "tcp", r.Host)
 	if err != nil {
 		http.Error(w, "destination unavailable or blocked", 403)
 		return

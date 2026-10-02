@@ -100,3 +100,36 @@ func TestPrivateUnixListener(t *testing.T) {
 		t.Fatal("proxy listener survived cleanup")
 	}
 }
+
+func TestRequestTimeoutBoundsOutboundSetup(t *testing.T) {
+	for _, tc := range []struct {
+		method, url string
+		status      int
+	}{
+		{"GET", "http://website.example.com/", http.StatusBadGateway},
+		{"CONNECT", "website.example.com:443", http.StatusForbidden},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			validator := security.NewValidator(resolver{[]netip.Addr{netip.MustParseAddr("93.184.215.14")}}, time.Second)
+			dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(time.Second):
+					return nil, context.DeadlineExceeded
+				}
+			}
+			proxy, err := StartWithTimeout(context.Background(), filepath.Join(t.TempDir(), "egress.sock"), validator, dial, 40*time.Millisecond)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer proxy.Close()
+			w := httptest.NewRecorder()
+			start := time.Now()
+			proxy.ServeHTTP(w, httptest.NewRequest(tc.method, tc.url, nil))
+			if w.Code != tc.status || time.Since(start) > 500*time.Millisecond {
+				t.Fatal("configured timeout did not bound outbound setup")
+			}
+		})
+	}
+}

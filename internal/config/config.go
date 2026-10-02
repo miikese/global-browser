@@ -12,6 +12,8 @@ import (
 
 type Config struct {
 	RoutingMode, EgressGateways, RoutingVerifyURL string
+	WebshareUsername, WebsharePassword            string
+	ProxyServers                                  map[string]string
 	ListenAddr                                    string
 	RegionsFile                                   string
 	DefaultRegion                                 string
@@ -20,6 +22,7 @@ type Config struct {
 	SessionTimeout                                time.Duration
 	DisconnectTimeout                             time.Duration
 	NavigationTimeout                             time.Duration
+	RequestTimeout                                time.Duration
 	MaxSessions                                   int
 	BrowserPath                                   string
 }
@@ -44,25 +47,48 @@ func Load() (Config, error) {
 	if c.ShutdownTimeout, err = duration("SHUTDOWN_TIMEOUT", "5s", time.Minute); err != nil {
 		return Config{}, err
 	}
-	if c.SessionTimeout, err = duration("SESSION_TIMEOUT", "15m", 24*time.Hour); err != nil {
+	if c.SessionTimeout, err = durationAlias("SESSION_TIMEOUT", "SESSION_TIMEOUT_MINUTES", "15m", time.Minute, 24*time.Hour); err != nil {
 		return Config{}, err
 	}
 	if c.DisconnectTimeout, err = duration("DISCONNECT_TIMEOUT", "1m", 10*time.Minute); err != nil {
 		return Config{}, err
 	}
-	if c.NavigationTimeout, err = duration("NAVIGATION_TIMEOUT", "30s", time.Minute); err != nil {
+	if c.NavigationTimeout, err = durationAlias("NAVIGATION_TIMEOUT", "NAVIGATION_TIMEOUT_SECONDS", "30s", time.Second, time.Minute); err != nil {
 		return Config{}, err
 	}
-	c.MaxSessions, err = strconv.Atoi(value("MAX_SESSIONS", "4"))
+	if c.RequestTimeout, err = durationAlias("REQUEST_TIMEOUT", "REQUEST_TIMEOUT_SECONDS", "30s", time.Second, time.Minute); err != nil {
+		return Config{}, err
+	}
+	c.MaxSessions, err = integerAlias("MAX_SESSIONS", "MAX_BROWSER_SESSIONS", "4")
 	if err != nil || c.MaxSessions < 1 || c.MaxSessions > 32 {
-		return Config{}, fmt.Errorf("MAX_SESSIONS must be between 1 and 32")
+		return Config{}, fmt.Errorf("MAX_SESSIONS / MAX_BROWSER_SESSIONS must agree and be between 1 and 32")
 	}
 	c.RoutingMode = value("ROUTING_MODE", "local")
-	if c.RoutingMode != "local" && c.RoutingMode != "provider" {
-		return Config{}, fmt.Errorf("ROUTING_MODE must be local or provider")
+	if c.RoutingMode != "local" && c.RoutingMode != "provider" && c.RoutingMode != "webshare" {
+		return Config{}, fmt.Errorf("ROUTING_MODE must be local, provider or webshare")
+	}
+	// These are explicit invariants: operators cannot silently disable checks or
+	// turn a failed regional route into a direct connection.
+	for key, want := range map[string]bool{"ALLOW_LOCAL_ROUTING_FALLBACK": false, "EGRESS_VERIFY_ENABLED": true} {
+		setting, parseErr := strconv.ParseBool(value(key, strconv.FormatBool(want)))
+		if parseErr != nil || setting != want {
+			return Config{}, fmt.Errorf("%s must be %t", key, want)
+		}
 	}
 	c.EgressGateways = os.Getenv("EGRESS_GATEWAYS")
 	c.RoutingVerifyURL = value("ROUTING_VERIFY_URL", "https://ipapi.co/json/")
+	if c.RoutingMode == "webshare" {
+		c.WebshareUsername = os.Getenv("WEBSHARE_USERNAME")
+		c.WebsharePassword = os.Getenv("WEBSHARE_PASSWORD")
+		c.ProxyServers = make(map[string]string)
+		for _, entry := range os.Environ() {
+			key, server, _ := strings.Cut(entry, "=")
+			if len(key) == len("US_PROXY_SERVER") && strings.HasSuffix(key, "_PROXY_SERVER") &&
+				key[0] >= 'A' && key[0] <= 'Z' && key[1] >= 'A' && key[1] <= 'Z' && server != "" {
+				c.ProxyServers[key[:2]] = server
+			}
+		}
+	}
 	c.BrowserPath = os.Getenv("BROWSER_PATH")
 	return c, nil
 }
@@ -80,4 +106,38 @@ func duration(key, fallback string, max time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("%s must be a positive duration no greater than %s", key, max)
 	}
 	return d, nil
+}
+
+// Numeric aliases accept whole units. Reject conflicting settings instead of
+// silently ignoring one of the operator's values.
+func durationAlias(key, alias, fallback string, unit, max time.Duration) (time.Duration, error) {
+	if raw := os.Getenv(alias); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 1 || n > int64(max/unit) {
+			return 0, fmt.Errorf("%s must be a positive integer no greater than %d", alias, max/unit)
+		}
+		d := time.Duration(n) * unit
+		if os.Getenv(key) != "" {
+			other, err := duration(key, fallback, max)
+			if err != nil {
+				return 0, err
+			}
+			if other != d {
+				return 0, fmt.Errorf("%s and %s must agree when both are set", key, alias)
+			}
+		}
+		return d, nil
+	}
+	return duration(key, fallback, max)
+}
+
+func integerAlias(key, alias, fallback string) (int, error) {
+	n, err := strconv.Atoi(value(alias, value(key, fallback)))
+	if err == nil && os.Getenv(key) != "" && os.Getenv(alias) != "" {
+		other, parseErr := strconv.Atoi(os.Getenv(key))
+		if parseErr != nil || other != n {
+			return 0, fmt.Errorf("%s and %s must agree when both are set", key, alias)
+		}
+	}
+	return n, err
 }

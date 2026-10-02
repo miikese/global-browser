@@ -125,6 +125,11 @@ func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Sess
 		session.Routing = routed.RoutingStatus()
 		session.Mode = session.Routing.Mode
 	}
+	if s.Mode() != "local" && (session.Routing.Status != "verified" || session.Mode != s.Mode() || session.Routing.Region != region.Code || session.Routing.IP == "") {
+		cancel()
+		_ = handle.Close()
+		return browser.Session{}, routing.ErrVerification
+	}
 	if session.Routing.Status == "verified" {
 		session.Message = "Regional routing verified: " + session.Routing.Region + " · " + session.Routing.IP
 	}
@@ -294,8 +299,8 @@ func randomHex(size int) (string, error) {
 }
 
 func (s *Service) Mode() string {
-	if s.options.RoutingMode == "provider" {
-		return "provider"
+	if s.options.RoutingMode == "provider" || s.options.RoutingMode == "webshare" {
+		return s.options.RoutingMode
 	}
 	return "local"
 }

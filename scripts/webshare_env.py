@@ -1,0 +1,79 @@
+"""Local .env handling: parse values as data, never execute shell code."""
+import os
+from pathlib import Path
+import re
+import shlex
+import tempfile
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+COUNTRIES = {'JP': 'Japan', 'US': 'United States', 'GB': 'United Kingdom',
+             'DE': 'Germany', 'ES': 'Spain', 'PL': 'Poland'}
+
+
+def read_env(path=None):
+    path = ROOT / '.env' if path is None else Path(path)
+    values = {}
+    if not path.exists():
+        return values
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        match = re.fullmatch(r'\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)', line)
+        if not match:
+            raise ValueError(f'Invalid .env assignment on line {number}')
+        tokens = shlex.split(match[2], comments=True, posix=True)
+        if len(tokens) > 1:
+            raise ValueError(f'Quote spaces in .env value on line {number}')
+        values[match[1]] = tokens[0] if tokens else ''
+    return values
+
+
+def environment():
+    return {**read_env(), **os.environ}
+
+
+def valid_proxy(value):
+    try:
+        u = urlsplit(value)
+        return (u.scheme in ('http', 'https') and bool(u.hostname)
+                and u.port is not None and 1 <= u.port <= 65535
+                and u.username is None and u.password is None
+                and not u.path and not u.query and not u.fragment
+                and '?' not in value and '#' not in value
+                and not any(c.isspace() or c in '_%\\' for c in u.hostname)
+                and not any(c.isspace() for c in value))
+    except ValueError:
+        return False
+
+
+def update_env(updates, path=None):
+    path = ROOT / '.env' if path is None else Path(path)
+    if path.is_symlink():
+        raise ValueError('.env must be a regular file, not a symbolic link')
+    text = path.read_text() if path.exists() else (ROOT / '.env.example').read_text()
+    read_env(path)  # Refuse malformed existing configuration before changing it.
+    lines, written = [], set()
+    for line in text.splitlines():
+        match = re.match(r'\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=', line)
+        key = match[1] if match else None
+        if key in updates:
+            if key not in written:
+                lines.append(f'{key}={shlex.quote(updates[key])}')
+                written.add(key)
+        else:
+            lines.append(line)
+    for key, value in updates.items():
+        if key not in written:
+            lines.append(f'{key}={shlex.quote(value)}')
+    fd, temporary = tempfile.mkstemp(prefix='.env.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as output:
+            output.write('\n'.join(lines) + '\n')
+            output.flush()
+            os.fsync(output.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)

@@ -42,7 +42,7 @@ async function initialize() {
   try {
     const data = await requestJSON("/api/regions");
     regions = data.regions;
-    const routingMessage = data.mode === 'provider' ? 'Provider routing — selected region must pass outbound verification.' : 'Local routing mode — selected region does not change the external IP.';
+    const routingMessage = data.mode === 'webshare' ? 'Webshare routing — selected region must pass outbound verification.' : data.mode === 'provider' ? 'Provider routing — selected region must pass outbound verification.' : 'Local routing mode — selected region does not change the external IP.';
     document.querySelector('.phase-note p').textContent = routingMessage;
     document.querySelector('.session-footer').textContent = routingMessage;
     const available = regions.filter((region) => region.enabled);
@@ -91,6 +91,9 @@ form.addEventListener("submit", async (event) => {
     document.querySelector("#detail-url").textContent = session.url;
     const region = regions.find((entry) => entry.code === session.region);
     document.querySelector("#detail-region").textContent = `${region?.name ?? session.region} · ${session.mode} routing`;
+    document.querySelector("#detail-ip").textContent = session.routing?.observed_ip || 'Unverified';
+    document.querySelector("#detail-country").textContent = session.routing?.observed_region || 'Unverified';
+    document.querySelector("#detail-verification").textContent = session.routing?.status === 'verified' ? 'VERIFIED' : 'Local routing';
     document.querySelector("#detail-id").textContent = session.id;
     document.querySelector("#detail-created").textContent = new Date(session.created_at).toLocaleString();
     details.hidden = false;

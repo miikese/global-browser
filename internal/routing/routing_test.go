@@ -65,7 +65,7 @@ func TestVerification(t *testing.T) {
 		t.Run(tc.body, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(tc.body)) }))
 			defer server.Close()
-			router := &Router{validator: validator(), verificationURL: "http://inspection.example.com"}
+			router := &Router{mode: "provider", validator: validator(), verificationURL: "http://inspection.example.com", requestTimeout: time.Second}
 			dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
 			}

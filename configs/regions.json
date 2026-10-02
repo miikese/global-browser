@@ -3,6 +3,8 @@
   {"code":"GB","name":"United Kingdom","enabled":true,"gateway_id":"gateway-b","timezones":["Europe/London"]},
   {"code":"CA","name":"Canada","enabled":true,"gateway_id":"mock-ca","timezones":["America/Toronto","America/Vancouver","America/Edmonton","America/Winnipeg","America/Halifax","America/St_Johns"]},
   {"code":"DE","name":"Germany","enabled":true,"gateway_id":"mock-de","timezones":["Europe/Berlin"]},
+  {"code":"ES","name":"Spain","enabled":true,"gateway_id":"webshare-es","timezones":["Europe/Madrid","Africa/Ceuta","Atlantic/Canary"]},
+  {"code":"PL","name":"Poland","enabled":true,"gateway_id":"webshare-pl","timezones":["Europe/Warsaw"]},
   {"code":"FR","name":"France","enabled":true,"gateway_id":"mock-fr","timezones":["Europe/Paris"]},
   {"code":"NL","name":"Netherlands","enabled":true,"gateway_id":"mock-nl","timezones":["Europe/Amsterdam"]},
   {"code":"JP","name":"Japan","enabled":true,"gateway_id":"gateway-c","timezones":["Asia/Tokyo"]},
