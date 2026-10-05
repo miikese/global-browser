@@ -26,7 +26,7 @@ import (
 )
 
 var ErrLaunch = errors.New("could not start isolated Chromium; check BROWSER_PATH, bubblewrap and user namespaces")
-var ErrNavigation = errors.New("navigation failed; the website may be unavailable or blocked")
+var ErrNavigation = browser.ErrNavigation
 
 type Local struct {
 	Routing                     routing.Provider
@@ -128,11 +128,21 @@ func (l *Local) Open(ctx context.Context, request browser.Request) (browser.Hand
 		case <-ticker.C:
 		}
 	}
-	if err := h.Control(ctx, browser.Command{Type: "navigate", URL: request.URL}); err != nil {
+	if err := h.Control(ctx, browser.Command{Type: "navigate", URL: request.URL}); err != nil && (!errors.Is(err, ErrNavigation) || ctx.Err() != nil) {
 		_ = h.Close()
 		return nil, err
 	}
 	return h, nil
+}
+
+func (l *Local) RegionAvailable(code, gateway string) bool {
+	if l.Routing == nil {
+		return true
+	}
+	if l.Routing.Mode() == "webshare" {
+		gateway = code
+	}
+	return l.Routing.RegionAvailable(gateway)
 }
 
 func (h *localHandle) RoutingStatus() routing.Status { return h.routing }
@@ -168,6 +178,12 @@ func (h *localHandle) call(ctx context.Context, path string, payload any, result
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
+		if response.StatusCode == http.StatusUnprocessableEntity {
+			var failure browser.NavigationError
+			if json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&failure) == nil && failure.Code != "" {
+				return &failure
+			}
+		}
 		return ErrNavigation
 	}
 	if result != nil {

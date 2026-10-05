@@ -13,13 +13,22 @@ func TestConfiguration(t *testing.T) {
 	if len(r.All()) != 13 {
 		t.Fatalf("expected 13 example regions, got %d", len(r.All()))
 	}
-	for code, gateway := range map[string]string{"US": "gateway-a", "GB": "gateway-b", "JP": "gateway-c", "ZA": "gateway-d", "NG": "gateway-e", "ES": "webshare-es", "PL": "webshare-pl"} {
+	for code, gateway := range map[string]string{"US": "gateway-a", "GB": "gateway-b", "DE": "mock-de", "JP": "gateway-c", "ES": "webshare-es"} {
 		entry, ok := r.Enabled(code)
 		if !ok || entry.GatewayID != gateway {
 			t.Errorf("incorrect mapping for %s", code)
 		}
 	}
 	copy := r.All()
+	var active []string
+	for _, entry := range copy {
+		if entry.Enabled {
+			active = append(active, entry.Code)
+		}
+	}
+	if strings.Join(active, ",") != "US,GB,DE,ES,JP" {
+		t.Fatalf("unexpected active regions: %v", active)
+	}
 	copy[0].Timezones[0] = "changed"
 	if r.All()[0].Timezones[0] == "changed" {
 		t.Fatal("All exposes mutable registry state")

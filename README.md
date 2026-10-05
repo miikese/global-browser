@@ -2,17 +2,27 @@
 
 A Go application with isolated local Chromium sessions and a plain HTML/CSS/JavaScript browser viewer. Enter a public URL, choose a configured region, and control the browser through streamed images and a protected WebSocket.
 
+Deployment preparation and the remaining server setup actions are documented in [docs/deployment.md](docs/deployment.md). The active MVP regions are **US, GB, DE, ES and JP**; other existing countries show **Not configured**.
+
 **Local routing is the default.** Selecting a country does not change the external IP until authorized regional infrastructure is configured and outbound verification passes. Generic HTTPS gateways and Webshare country proxies are supported; no live provider credentials are bundled.
+
+## Accounts and owner setup
+
+Run `./scripts/create-owner.sh` in your terminal to create or rotate the protected owner, `emmanlemichel2019@gmail.com`. The helper prompts twice with password echo disabled, sends credentials through stdin, and stores only a bcrypt hash in private, ignored account storage. No password is bundled, accepted as a command argument or printed. The server never creates an account automatically. Log in through the main page afterward; use `/admin` to create and manage permitted USER/ADMIN accounts and inspect or terminate sessions.
+
+USER accounts can control only their own sessions. ADMIN accounts can create and manage USER accounts and terminate USER sessions. SUPER_ADMIN can also manage ADMIN accounts, inspect all sessions and terminate any active session. The protected owner cannot be disabled, demoted or replaced through the API. SUPER_ADMIN bypasses the per-user session count and browser duration; global capacity, login expiry/revocation, disconnect cleanup, rate limits, routing verification, SSRF checks and browser isolation still apply. All five configured regions remain available to the owner.
+
+Login uses an HttpOnly, SameSite=Strict cookie with Secure enabled for HTTPS, including a configured trusted reverse proxy. Browser sessions also require their capability token and authenticated account ownership. Logout closes that user's browser sessions; account status/role changes revoke logins and close existing controllers. Accounts persist in `ACCOUNT_DATA_DIR` (default `data`), while login sessions and browser sessions are ephemeral. Keep this directory private and back it up separately from source code.
 
 ## Start locally
 
-The local worker requires **Linux, a non-root user, bubblewrap, and a non-Snap Chromium or Google Chrome installation**. User and network namespaces must be permitted. Go 1.26 or newer is required; the module selects Go 1.26.8 automatically when an older Go installation supports toolchain downloads. No Node, npm, Playwright driver, account, or API key is required.
+The local worker requires **Linux, a non-root user, bubblewrap, and a non-Snap Chromium or Google Chrome installation**. User and network namespaces must be permitted. Go 1.26 or newer is required; the module selects Go 1.26.8 automatically when an older Go installation supports toolchain downloads. No Node, npm, Playwright driver or Webshare API key is required. An application account is required to open browser sessions.
 
 On Debian:
 
 ```sh
-sudo apt-get update
-sudo apt-get install -y chromium bubblewrap ca-certificates fonts-liberation
+# Ask the host administrator to install Chromium, bubblewrap, certificates and fonts.
+# This task does not use sudo or change system users/groups.
 ```
 
 On Ubuntu, install `bubblewrap` and use the native Google Chrome installation from [Google](https://www.google.com/chrome/). Ubuntu's Snap Chromium launcher does not work inside this nested sandbox. Chrome and bubblewrap were already installed on the development machine; no system packages were changed.
@@ -64,18 +74,25 @@ Go does not automatically load `.env`. Export settings or prefix the command. `.
 
 | Variable | Default | Constraint / purpose |
 | --- | --- | --- |
-| `LISTEN_ADDR` | `127.0.0.1:8080` | Literal bind IP and valid port |
+| `LISTEN_ADDR` | `127.0.0.1:8080` | Explicit literal bind IP and valid port; overrides `PORT` |
+| `PORT` | `8080` | Loopback port when no explicit bind address; Compose host port |
+| `TRUSTED_PROXY_CIDRS` | empty | Exact trusted reverse proxy peer CIDRs; forwarded headers ignored otherwise |
+| `RATE_LIMIT_PER_MINUTE` | `30` | Per-client login, session and admin request token refill |
+| `RATE_LIMIT_BURST` | `10` | Per-client burst allowance |
+| `MAX_GLOBAL_SESSIONS` | `4` | Global browser ceiling, including SUPER_ADMIN and pending launches |
+| `ACCOUNT_DATA_DIR` | `data` | Private persistent account storage; excluded from Git and images |
+| `AUTH_SESSION_TIMEOUT` | `12h` | Login lifetime; positive, at most seven days |
+| `ROUTING_VERIFY_FALLBACK_URL` | IPWhois HTTPS JSON | Same-proxy fallback for temporary verification failures |
 | `REGIONS_FILE` | `configs/regions.json` | External region registry |
 | `DEFAULT_REGION` | `US` | Must be an enabled region |
 | `DNS_TIMEOUT` | `3s` | Positive, at most 10 seconds |
 | `SHUTDOWN_TIMEOUT` | `5s` | Positive, at most one minute |
-| `SESSION_TIMEOUT` | `15m` | Absolute lifetime, at most 24 hours |
+| `SESSION_TIMEOUT` | `15m` | Normal-user browser lifetime, at most 24 hours |
 | `DISCONNECT_TIMEOUT` | `1m` | Reconnect grace / initial connection deadline, at most 10 minutes |
 | `NAVIGATION_TIMEOUT` | `30s` | Positive, at most one minute |
 | `REQUEST_TIMEOUT` | `30s` | Verification, proxy connection setup, and plain HTTP egress requests; at most one minute. Established HTTPS tunnels last until the session ends or a peer closes them |
-| `MAX_SESSIONS` | `4` | 1–32, including workers still launching or shutting down |
+| `MAX_SESSIONS` | `4` | Normal-user ceiling, 1–32, including workers still launching or shutting down |
 | `BROWSER_PATH` | Auto-detect | Native Chrome/Chromium executable under `/usr` or `/opt` |
-| `PORT` | `8080` | Compose host port only |
 | `ROUTING_MODE` | `local` | `local`, `provider`, or `webshare` |
 | `WEBSHARE_USERNAME`, `WEBSHARE_PASSWORD` | Unset | Required proxy credentials in Webshare mode |
 | `<COUNTRY>_PROXY_SERVER` | Unset | Webshare proxy URL, e.g. `JP_PROXY_SERVER=http://IP:PORT`; country code selects the route |
@@ -83,11 +100,11 @@ Go does not automatically load `.env`. Export settings or prefix the command. `.
 | `ALLOW_LOCAL_ROUTING_FALLBACK` | `false` | Must remain false; failed regional routing blocks the session |
 | `EGRESS_VERIFY_ENABLED` | `true` | Must remain true; verification cannot be disabled |
 
-Numeric aliases are supported: `SESSION_TIMEOUT_MINUTES`, `NAVIGATION_TIMEOUT_SECONDS`, `REQUEST_TIMEOUT_SECONDS`, and `MAX_BROWSER_SESSIONS`. They accept positive whole numbers with the same limits as the original settings. If both names for a setting are supplied, their values must agree. The [Webshare example](configs/webshare.env.example) sets a 15-minute session lifetime, five sessions, and 30-second navigation/request timeouts.
+Numeric aliases are supported: `SESSION_TIMEOUT_MINUTES`, `NAVIGATION_TIMEOUT_SECONDS`, `REQUEST_TIMEOUT_SECONDS`, and `MAX_BROWSER_SESSIONS`. They accept positive whole numbers with the same limits as the original settings. If both names for a setting are supplied, their values must agree. The [Webshare example](configs/webshare.env.example) sets a 15-minute normal-user session lifetime, four sessions, and 30-second navigation/request timeouts.
 
-Four Chromium sessions may be too much for a small laptop. Set `MAX_SESSIONS=1` when resources are limited. Each process needs memory in addition to the Go server; the local session limit is not an OS resource quota.
+Four Chromium sessions may be too much for a small laptop. Set `MAX_GLOBAL_SESSIONS=1` when resources are limited. Each process needs memory in addition to the Go server; the session limit is not an OS resource quota.
 
-The configured countries are **US, GB, CA, DE, ES, PL, FR, NL, JP, SG, AU, ZA, NG**. Add/disable entries in `configs/regions.json` and restart. Country code, display name, enabled flag, gateway label and timezone hints stay configuration-driven. Gateway labels select environment-configured egress infrastructure in provider mode; Webshare mode uses country codes directly. Timezone/locale only suggests a country; it is not physical-location evidence, and manual selection always works.
+The active configured countries are **US, GB, DE, ES and JP**. Other existing registry entries remain disabled. Country code, display name, enabled flag, gateway label and timezone hints stay configuration-driven. Gateway labels select environment-configured egress infrastructure in provider mode; Webshare mode uses country codes directly. Timezone/locale only suggests a country; it is not physical-location evidence, and manual selection always works.
 
 ## Architecture
 
@@ -121,24 +138,30 @@ The viewer receives 1280×800 JPEG frames, at up to four frames per second. It a
 | --- | --- |
 | `GET /api/health` | `{"status":"ok","mode":"local"}` (or provider/webshare); process liveness |
 | `GET /api/regions` | Registry, default region and local mode |
-| `POST /api/sessions` | Accepts only `url` and `region`; returns 201 after initial navigation |
-| `GET /api/sessions/{id}` | Session metadata; requires `Authorization: Bearer <token>` |
-| `DELETE /api/sessions/{id}` | Closes the worker; requires the matching Bearer token; returns 204 |
-| `GET /api/sessions/{id}/ws` | WebSocket upgrade with an exact matching Origin |
+| `POST /api/auth/login` | Email/password JSON; issues the protected login cookie |
+| `GET /api/auth/me` | Current logged-in account |
+| `POST /api/auth/logout` | Revokes login and closes the user's browser sessions |
+| `POST /api/sessions` | Requires login; accepts only `url` and `region`; returns 201 after initial navigation |
+| `GET /api/sessions/{id}` | Requires owner login and `Authorization: Bearer <token>` |
+| `DELETE /api/sessions/{id}` | Requires owner login and matching Bearer token; closes the worker; returns 204 |
+| `GET /api/sessions/{id}/ws` | Owner login, exact matching Origin and first-message capability authentication |
+| `GET, POST /api/admin/users` | ADMIN/SUPER_ADMIN user listing and permitted account creation |
+| `PATCH /api/admin/users/{id}` | Permitted role/status changes; protected owner and self changes rejected |
+| `GET /api/admin/sessions` | ADMIN/SUPER_ADMIN session metadata, without URLs or capability tokens |
+| `DELETE /api/admin/sessions/{id}` | Permitted administrator termination |
+| `GET /api/admin/system` | ADMIN/SUPER_ADMIN health, regions and global/per-user limits |
 
-Session creation example:
+Use the logged-in main page to create sessions. The existing HTTP diagnostic prompts privately for a login and checks creation, deletion and SSRF policy:
 
 ```sh
-curl http://127.0.0.1:8080/api/sessions \
-  -H 'Content-Type: application/json' \
-  --data '{"url":"https://example.com","region":"JP"}'
+python3 scripts/check-local.py http://127.0.0.1:8080
 ```
 
 The response includes `id`, `access_token`, `url`, `region`, `status`, `mode`, `created_at`, `expires_at`, `width`, `height`, and the local-mode message. Treat the token as a temporary capability. It is generated from 32 random bytes and returned only once. The server stores its SHA-256 hash and compares it in constant time. IDs use a separate 16 random bytes. Wrong tokens and missing sessions both return 404.
 
 The first WebSocket message must be `{"type":"authenticate","token":"..."}` within five seconds. Tokens are never placed in URLs. After a `ready` event, the server sends JSON `state` events followed by binary JPEG frames. The client sends `{"type":"ack"}` after decoding an image. Navigation uses `{"type":"navigate","url":"https://example.com"}`; the other command fields are defined in `internal/browser/control.go`. Errors and terminal lifecycle events are separate JSON messages. Input sizes and pending command queues are bounded; heartbeat and write deadlines detect dead connections.
 
-The frontend stores the capability in **sessionStorage for the current tab** to survive reloads. Ending or expiring the session clears it. A copied tab may inherit storage depending on browser behavior, but the server still permits only one controller. This is temporary session authorization, not user accounts or a public multi-tenant authentication system.
+The frontend stores the capability in **sessionStorage for the current tab** to survive reloads. Ending or expiring the session clears it. A copied tab may inherit storage depending on browser behavior, but the server still permits only one controller. The capability requires a valid login for the owning account; possessing another user's token does not grant access.
 
 Initial request bodies are capped at 4096 bytes and URLs at 2048. Invalid URLs/regions return 400, DNS failures and navigation failures 422, capacity exhaustion 429, and launch failures 503. The API continues to reject cross-origin session creation and mutation. Debugging interfaces stay inside the worker's network namespace; only the app's HTTP port is exposed.
 
@@ -150,7 +173,7 @@ Every outbound TCP connection repeats that policy, then dials the exact validate
 
 The browser has no external network interface or host loopback access. This prevents direct networking, WebRTC, QUIC, or a proxy bypass from reaching private services. Chromium's implicit localhost proxy bypass is removed, and only the local relay is exempted from browser DNS suppression. The egress service itself listens on a private Unix socket, not a public proxy port. The browser gets no host home directory, environment secrets, or other sessions' files. Its filesystem is minimal, with read-only runtime files and a temporary writable profile. Downloads are denied; new tabs are closed and dialogs dismissed. Browser crashes, process death, timeout, abandonment and server shutdown release sessions.
 
-This is a local development implementation, not a hardened public browser hosting service. Keep its bind address on loopback. Production authentication, HTTPS deployment, quotas, sandbox auditing and abuse controls need a separate deployment design. It does not provide CAPTCHA/anti-bot evasion, fingerprint evasion, DRM bypasses, credential interception or website-security bypasses.
+This is a local development implementation, not a hardened public browser hosting service. Keep the Go listener private behind the configured reverse proxy. For production, use HTTPS and trusted-peer configuration in [the deployment guide](docs/deployment.md); verify the sandbox on the selected host before exposing it. It does not provide CAPTCHA/anti-bot evasion, fingerprint evasion, DRM bypasses, credential interception or website-security bypasses.
 
 Implementation references: [chromedp](https://github.com/chromedp/chromedp), [Chromium proxy behavior](https://github.com/chromium/chromium/blob/main/net/docs/proxy.md), [bubblewrap sandbox model](https://github.com/containers/bubblewrap), and [Coder WebSocket](https://github.com/coder/websocket).
 
@@ -192,13 +215,15 @@ BROWSER_PATH=/opt/google/chrome/chrome go run ./scripts/smoke http://127.0.0.1:8
 
 It launches a temporary frontend browser, creates a real worker session, checks the live display, rejects a private URL, reloads the frontend to reconnect, and ends the session. It contacts `example.com`, `example.org`, and an HTML interaction fixture served by `httpbin.org`, and saves a local screenshot to `/tmp/global-browser-smoke.png`. Use a native Chromium executable for `BROWSER_PATH` on Debian. The check needs enough memory for the frontend browser and worker together.
 
+Append `--public-only` to check the two public HTTPS pages without depending on the third-party interaction fixture. The smoke and HTTP diagnostic scripts prompt privately for an existing application account; run them from an interactive terminal. Run the controlled Chromium integration checks below to verify click, typing, scrolling and failed-site recovery using temporary accounts. Set `REGION` to one of US, GB, DE, ES or JP for a specific route. The smoke check requires visible canvas pixels; in Webshare mode it also checks and reports the observed IP/country.
+
 ## Limits
 
 The display is a low-frame-rate image stream, not video/audio streaming. There is one page per session; no tabs, downloads, uploads, clipboard readback, persistent profiles, extensions or media capture. Plain `ws://` website upgrades are blocked; `wss://` can use the TLS tunnel. Headless-incompatible sites, unsupported URL ports, certificate errors, sites requiring popups, and some browser keyboard shortcuts will not work. Large pasted text is limited. There is no semantic remote DOM for screen readers, full IME/mobile keyboard support, or guaranteed compatibility with every website.
 
-Sessions disappear on restart. Cleanup of the browser/profile is enforced by the namespace process lifetime, including parent death. A hard crash may leave an empty private host IPC directory under `/tmp`; normal shutdown removes it. Health reports server liveness, not a completed browser launch. CPU/memory quotas per individual session, public authentication, persistent observability and horizontal scaling are future work.
+Browser and login sessions disappear on restart; account records persist. Cleanup of the browser/profile is enforced by the namespace process lifetime, including parent death. A hard crash may leave an empty private host IPC directory under `/tmp`; normal shutdown removes it. Health reports server liveness, not a completed browser launch. CPU/memory quotas per individual session, persistent observability and horizontal scaling are future work.
 
-The next deployment step is to configure one authorized HTTPS CONNECT gateway and test its actual regional egress. Remote browser-worker transport, accounts and multi-country infrastructure deployment remain outside this MVP.
+The next deployment step is to select a Linux host, provision the existing five country routes and configure the HTTPS reverse proxy. Follow [the deployment guide](docs/deployment.md); no new feature work is required for that preparation.
 
 See [the Phase 3 handoff](docs/phase3-report.md) for the project tree, changed files, commands and verification results.
 
@@ -229,11 +254,11 @@ The recommended local setup uses Python 3 and Bash, plus curl for diagnostics:
 
 Enter credentials only in your own terminal. The setup helper hides the password, validates Direct proxy endpoints, preserves unrelated `.env` settings, and atomically saves `.env` with permissions `600`. Enter skips a country, clearing its existing endpoint. If `.env` is missing, the helper starts with `.env.example`. Real credentials never belong in examples or Git. The launcher reads `.env` assignments as data without executing shell expressions; exported environment variables take precedence. Use single-quoted values for literal shell-special characters. Variable expansion and multiline values are unsupported. Go itself still does not load `.env`.
 
-`REGION=JP ./scripts/test-proxy.sh` tests one country; omitting `REGION` tests all configured countries and reports missing entries. Its states are `VERIFIED`, `MISMATCH`, `AUTH_FAILED`, `CONNECTION_FAILED`, and `UNCONFIGURED`. The diagnostic uses CONNECT, requires a public IP and matching country, refuses redirects, ignores curl configuration files and direct-connect exclusions, and passes credentials through stdin rather than process arguments. Diagnostic success is preliminary: actual browser sessions independently verify the same IP-pinned route used by Chromium before navigating. They display selected region, routing mode, observed IP/country, verification, state, and countdown.
+`REGION=JP ./scripts/test-proxy.sh` tests one country; omitting `REGION` tests only the five active MVP countries and reports missing entries. Its states are `VERIFIED`, `MISMATCH`, `AUTH_FAILED`, `CONNECTION_FAILED`, and `UNCONFIGURED`. The diagnostic uses CONNECT, requires a public IP and matching country, refuses redirects, ignores curl configuration files and direct-connect exclusions, and passes credentials through stdin rather than process arguments. Diagnostic success is preliminary: actual browser sessions independently verify the same IP-pinned route used by Chromium before navigating. They display selected region, routing mode, observed IP/country, verification, state, and countdown.
 
 With the Webshare server running, `python3 scripts/check-webshare.py` creates and ends an actual Chromium session for every configured enabled country, checks verified routing metadata, confirms unconfigured countries fail closed, and tests unsafe destinations. It refuses a local-mode preview. Use `BROWSER_PATH=/opt/google/chrome/chrome go run ./scripts/smoke` separately to exercise the existing frontend controls with its selected region configured.
 
-HTTP 407 means `AUTH_FAILED`, never a verified route. Check that the username/password are the current **Direct proxy credentials**, the endpoint belongs to your allocated list, and values have no accidental whitespace or line breaks. Rerun the setup helper locally to correct them. Do not paste credentials into logs or chat. Other configured countries can still be tested when one fails. An absent country endpoint produces “geographic routing for this region is not configured,” with no local fallback. The server refuses startup when Webshare credentials or all endpoints are missing; run the setup helper first.
+HTTP 407 means `PROXY_AUTH_FAILED`, never a verified route. Check that the username/password are the current **Direct proxy credentials**, the endpoint belongs to your allocated list, and values have no accidental whitespace or line breaks. Rerun the setup helper locally to correct them. Do not paste credentials into logs or chat. Other configured countries can still be tested when one fails. An absent country endpoint produces “geographic routing for this region is not configured,” with no local fallback. The server refuses startup when Webshare credentials or all endpoints are missing; run the setup helper first.
 
 For an explicitly local preview while credentials are pending, use `ROUTING_MODE=local ./scripts/run-local.sh`. This command overrides only that process and leaves the saved Webshare configuration intact. Local mode does not claim geographic routing.
 
@@ -248,44 +273,52 @@ set +a
 go run ./cmd/server
 ```
 
-Quote shell-special characters in `.env` values. Credentials are separate from proxy URLs, so the application encodes authentication without requiring URL-encoded passwords. Literal template credentials and malformed proxy URLs are rejected at startup. Remove country proxy lines you do not configure; selecting one of those countries returns `503 routing_failed` and never uses another country or a local route. Country entries remain visible in the selector. For Docker Compose, the same `.env` is passed through automatically; run `docker compose up --build` after replacing the placeholders.
+Quote shell-special characters in `.env` values. Credentials are separate from proxy URLs, so the application encodes authentication without requiring URL-encoded passwords. Literal template credentials and malformed proxy URLs are rejected at startup. Remove country proxy lines you do not configure; selecting one of those countries returns `503 ROUTING_FAILED` and never uses another country or a local route. Country entries remain visible in the selector. For Docker Compose, the same `.env` is passed through automatically; run `docker compose up --build` after replacing the placeholders.
 
 Each `<COUNTRY>_PROXY_SERVER` must be `http://host:port` or `https://host:port`, with an explicit port and no embedded credentials, path, query or fragment. Both website ports 80 and 443 use IP-pinned CONNECT tunnels. If one checked DNS address is unavailable (for example, the proxy rejects IPv6), the backend retries other checked addresses through the same selected gateway within the request timeout. A private DNS answer blocks the entire destination; authentication failures stop retries. For `http://` proxies, proxy authentication and CONNECT metadata travel without TLS to Webshare; destination HTTPS remains encrypted end to end. An `https://` proxy requires a gateway that actually supports TLS with a trusted certificate.
 
-If the configured inspection service returns HTTP 429, verification stays blocked. A compatible HTTPS endpoint returning `ip` and `country_code` can be tested as an explicit runtime override without editing the saved setting:
+If the configured primary inspection service returns HTTP 429, timeout, temporary 5xx or unusable JSON, the backend tries `ROUTING_VERIFY_FALLBACK_URL` through the same selected proxy. A compatible HTTPS endpoint returning `ip` and `country_code` can be tested as an explicit runtime override without editing the saved setting:
 
 ```sh
 ROUTING_VERIFY_URL='https://ipwho.is/?fields=ip,country_code,success' ./scripts/test-proxy.sh
 ROUTING_VERIFY_URL='https://ipwho.is/?fields=ip,country_code,success' ./scripts/run-local.sh
 ```
 
-The [IPWhois response format](https://ipwhois.io/documentation) supports those fields. The backend does not switch verification services automatically. A `MISMATCH` requires correcting the assigned region endpoint locally; do not weaken verification to accept another country.
+The [IPWhois response format](https://ipwhois.io/documentation) supports those fields. The backend tries the primary first and automatically uses the configured fallback for temporary provider failures. A `MISMATCH` requires correcting the assigned region endpoint locally; do not weaken verification to accept another country.
 
-`ALLOW_LOCAL_ROUTING_FALLBACK=false` and `EGRESS_VERIFY_ENABLED=true` are enforced. Authentication failures, proxy outages, inspection errors, redirects and country mismatches prevent session creation. The API and UI report `webshare` mode and show the observed IP/country only after verification succeeds. Configuration examples contain placeholders; live Webshare routing requires your actual account settings and has not been verified by the automated fixtures.
+`ALLOW_LOCAL_ROUTING_FALLBACK=false` and `EGRESS_VERIFY_ENABLED=true` are enforced. Authentication failures, proxy outages, exhausted verification providers, redirects and country mismatches prevent session creation. The API and UI report `webshare` mode and show the observed IP/country only after verification succeeds. Configuration examples contain placeholders; live Webshare routing requires your actual account settings and has not been verified by the automated fixtures.
 
 `internal/routing.Provider` offers session configuration and region availability; `Router.HealthCheck` verifies egress. The same selected dialer handles verification and all browser HTTP/HTTPS connections through the existing sandbox bridge. Destination DNS is checked locally, all answers must be public, and CONNECT receives a pinned IP literal, preventing a proxy from re-resolving page hostnames. TLS to destination websites remains end-to-end with Chromium. Local DNS means region-specific DNS/CDN responses are not guaranteed.
 
-Before launching Chromium, the provider requests `ROUTING_VERIFY_URL` through the selected tunnel. The endpoint must return JSON `{"ip":"PUBLIC_IP","country_code":"JP"}` with the selected two-letter country code. The default is a third-party IP inspection service; its availability, rate limits and location accuracy affect verification. Redirects, private/invalid observations and mismatched countries fail closed with HTTP 503 `routing_failed`. There is no fallback to local routing. API/session UI show verified country and observed IP only on success. Missing gateway mappings also fail closed; all configured countries remain selectable in local mode.
+Before launching Chromium, the provider requests `ROUTING_VERIFY_URL` through the selected tunnel. The endpoint must return JSON `{"ip":"PUBLIC_IP","country_code":"JP"}` with the selected two-letter country code. The default is a third-party IP inspection service; its availability, rate limits and location accuracy affect verification. Redirects, private/invalid observations and mismatched countries fail closed with HTTP 503 `ROUTING_FAILED`. There is no fallback to local routing. API/session UI show verified country and observed IP only on success. Missing gateway mappings also fail closed; only the five active countries are selectable in local mode.
 
 Verification is a **session-start observation**, not a guarantee that a rotating gateway will retain its IP. Use stable regional egress. An authorized VPS running a compatible gateway can use this same implementation. Remote browser workers can later implement `browser.Worker` without changing frontend control transport.
 
 The UI includes light/dark/system themes, loading/error messages, and a live expiration countdown. Session lifecycle logs contain IDs, region and cleanup reason, never tokens or visited form contents.
 
-See [the MVP verification report](docs/mvp-report.md) for this session's actual local test results and remaining limitations.
+See [the current verification report](docs/final-report.md) for actual test results and remaining blockers. The [earlier MVP report](docs/mvp-report.md) is historical.
 
-For a resource-constrained machine, the settings used for the final complete browser run were:
+Start the current application using its supported script, with the configured listen address and the default four-session limit:
 
 ```sh
-MAX_SESSIONS=1 NAVIGATION_TIMEOUT=60s GOMAXPROCS=2 go run ./cmd/server
+./scripts/run-local.sh
 # In a second terminal:
-GOMAXPROCS=2 GOMEMLIMIT=256MiB BROWSER_PATH=/opt/google/chrome/chrome go run ./scripts/smoke http://127.0.0.1:8080
+GOMAXPROCS=2 GOMEMLIMIT=256MiB BROWSER_PATH=/opt/google/chrome/chrome go run ./scripts/smoke http://127.0.0.1:8080 --public-only
 python3 scripts/check-local.py http://127.0.0.1:8080
 ```
 
 To repeat the real abandoned-session cleanup check, start a separate server:
 
 ```sh
-LISTEN_ADDR=127.0.0.1:8081 MAX_SESSIONS=1 NAVIGATION_TIMEOUT=60s SESSION_TIMEOUT=30s DISCONNECT_TIMEOUT=6s go run ./cmd/server
+LISTEN_ADDR=127.0.0.1:8081 MAX_SESSIONS=4 SESSION_TIMEOUT=30s DISCONNECT_TIMEOUT=6s ./scripts/run-local.sh
 # In another terminal:
 python3 scripts/check-local.py http://127.0.0.1:8081 --timeout-check
 ```
+
+The optional Linux integration checks use real Chromium and the existing viewer with controlled pages for reliable click/type/scroll, timeout, blocked-site recovery and cleanup checks:
+
+```sh
+GLOBAL_BROWSER_INTEGRATION=1 BROWSER_PATH=/opt/google/chrome/chrome go test -v ./internal/worker ./internal/api -timeout 3m
+```
+
+These controlled-page checks do not certify Webshare routing. Adding future regions requires separate authorization, a configured country proxy and an observed matching country; this MVP keeps every other registry entry disabled.

@@ -1,4 +1,8 @@
 .git
+data
+accounts.json
+accounts.lock
+.accounts-*
 .env
 .env.*
 bin
@@ -37,3 +41,16 @@ playwright-report
 test-results
 .idea
 .vscode
+__pycache__
+*.py[cod]
+*.test
+*.prof
+coverage*
+tmp
+temp
+*.tmp
+*.swp
+browser-profiles
+profiles
+.cache
+chromium-data

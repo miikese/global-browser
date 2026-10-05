@@ -7,9 +7,12 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 
+	"global-browser/internal/accounts"
+	"global-browser/internal/browser"
 	"global-browser/internal/regions"
 	"global-browser/internal/routing"
 	"global-browser/internal/security"
@@ -23,17 +26,38 @@ type API struct {
 	sessions      *sessions.Service
 	defaultRegion string
 	creationSlots chan struct{}
+	loginSlots    chan struct{}
+	accounts      *accounts.Store
 }
 
-func New(registry *regions.Registry, service *sessions.Service, defaultRegion string) http.Handler {
-	a := &API{registry, service, defaultRegion, make(chan struct{}, 16)}
+type Options struct {
+	Accounts                           *accounts.Store
+	TrustedProxyCIDRs                  []netip.Prefix
+	RateLimitPerMinute, RateLimitBurst int
+}
+
+func New(registry *regions.Registry, service *sessions.Service, defaultRegion string, options ...Options) http.Handler {
+	opts := Options{RateLimitPerMinute: 30, RateLimitBurst: 10}
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	a := &API{regions: registry, sessions: service, defaultRegion: defaultRegion, creationSlots: make(chan struct{}, 16), loginSlots: make(chan struct{}, 4), accounts: opts.Accounts}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", a.health)
 	mux.HandleFunc("GET /api/regions", a.listRegions)
-	mux.HandleFunc("POST /api/sessions", a.createSession)
-	mux.HandleFunc("GET /api/sessions/{id}", a.getSession)
-	mux.HandleFunc("DELETE /api/sessions/{id}", a.deleteSession)
-	mux.HandleFunc("GET /api/sessions/{id}/ws", a.streamSession)
+	mux.HandleFunc("POST /api/auth/login", a.login)
+	mux.HandleFunc("GET /api/auth/me", a.protect(a.me, false))
+	mux.HandleFunc("POST /api/auth/logout", a.protect(a.logout, false))
+	mux.HandleFunc("POST /api/sessions", a.protect(a.createSession, false))
+	mux.HandleFunc("GET /api/sessions/{id}", a.protect(a.getSession, false))
+	mux.HandleFunc("DELETE /api/sessions/{id}", a.protect(a.deleteSession, false))
+	mux.HandleFunc("GET /api/sessions/{id}/ws", a.protect(a.streamSession, false))
+	mux.HandleFunc("GET /api/admin/users", a.protect(a.adminUsers, true))
+	mux.HandleFunc("POST /api/admin/users", a.protect(a.adminCreateUser, true))
+	mux.HandleFunc("PATCH /api/admin/users/{id}", a.protect(a.adminUpdateUser, true))
+	mux.HandleFunc("GET /api/admin/sessions", a.protect(a.adminSessions, true))
+	mux.HandleFunc("DELETE /api/admin/sessions/{id}", a.protect(a.adminTerminate, true))
+	mux.HandleFunc("GET /api/admin/system", a.protect(a.adminSystem, true))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		// A path-only fallback also handles unsupported API methods consistently.
 		methods := map[string]string{"/api/health": "GET, HEAD", "/api/regions": "GET, HEAD", "/api/sessions": "POST"}
@@ -44,8 +68,8 @@ func New(registry *regions.Registry, service *sessions.Service, defaultRegion st
 		}
 		writeError(w, http.StatusNotFound, "not_found", "endpoint not found")
 	})
-	mux.Handle("/", web.Handler())
-	return headers(mux)
+	mux.Handle("/", a.static(web.Handler()))
+	return headers(forwarded(opts.TrustedProxyCIDRs, rateLimited(mux, opts.RateLimitPerMinute, opts.RateLimitBurst)))
 }
 
 func (a *API) health(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +81,7 @@ func (a *API) listRegions(w http.ResponseWriter, r *http.Request) {
 		Regions       []regions.Region `json:"regions"`
 		DefaultRegion string           `json:"default_region"`
 		Mode          string           `json:"mode"`
-	}{a.regions.All(), a.defaultRegion, a.sessions.Mode()})
+	}{a.sessions.Regions(), a.defaultRegion, a.sessions.Mode()})
 }
 
 func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
@@ -109,18 +133,27 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "busy", "server is busy; try again shortly")
 		return
 	}
-	session, err := a.sessions.Create(r.Context(), request.URL, request.Region)
+	p := principal(r)
+	session, err := a.sessions.CreateForUser(r.Context(), request.URL, request.Region, p.User.ID, p.User.Role == accounts.SuperAdminRole, p.Context)
 	switch {
 	case err == nil:
+		if p.Context.Err() != nil || a.accounts.RecordSession(p.User.ID) != nil {
+			_ = a.sessions.DeleteOwned(session.ID, session.AccessToken, p.User.ID)
+			writeError(w, 503, "account_unavailable", "Account session ended. Log in again.")
+			return
+		}
 		writeJSON(w, http.StatusCreated, session)
+	case errors.Is(err, routing.ErrAuthentication):
+		writeError(w, http.StatusServiceUnavailable, "PROXY_AUTH_FAILED", err.Error())
 	case errors.Is(err, routing.ErrUnavailable), errors.Is(err, routing.ErrVerification):
-		writeError(w, http.StatusServiceUnavailable, "routing_failed", err.Error())
+		writeError(w, http.StatusServiceUnavailable, "ROUTING_FAILED", err.Error())
 	case errors.Is(err, sessions.ErrCapacity):
 		writeError(w, http.StatusTooManyRequests, "session_limit", err.Error())
 	case errors.Is(err, worker.ErrLaunch):
-		writeError(w, http.StatusServiceUnavailable, "browser_unavailable", err.Error())
+		writeError(w, http.StatusServiceUnavailable, "CHROMIUM_LAUNCH_FAILED", err.Error())
 	case errors.Is(err, worker.ErrNavigation):
-		writeError(w, http.StatusUnprocessableEntity, "navigation_failed", err.Error())
+		code, message := commandFailure(err)
+		writeError(w, http.StatusUnprocessableEntity, code, message)
 	case errors.Is(err, sessions.ErrRegion):
 		writeError(w, http.StatusBadRequest, "invalid_region", err.Error())
 	case errors.Is(err, security.ErrInvalidURL):
@@ -128,10 +161,24 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, security.ErrBlocked):
 		writeError(w, http.StatusBadRequest, "destination_blocked", err.Error())
 	case errors.Is(err, security.ErrDNS):
-		writeError(w, http.StatusUnprocessableEntity, "dns_failed", err.Error())
+		writeError(w, http.StatusUnprocessableEntity, "DNS_FAILED", err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "session_failed", "could not create the browser session")
 	}
+}
+
+func commandFailure(err error) (string, string) {
+	var failure *browser.NavigationError
+	if errors.As(err, &failure) {
+		return failure.Code, failure.Message
+	}
+	if errors.Is(err, security.ErrDNS) {
+		return "DNS_FAILED", err.Error()
+	}
+	if errors.Is(err, security.ErrBlocked) || errors.Is(err, security.ErrInvalidURL) {
+		return "destination_blocked", err.Error()
+	}
+	return "SITE_UNAVAILABLE", "The browser command failed. Check the destination and try another URL."
 }
 
 func headers(next http.Handler) http.Handler {
@@ -165,6 +212,9 @@ func sameOrigin(r *http.Request, required bool) bool {
 	if r.TLS != nil {
 		scheme = "https"
 	}
+	if info, ok := r.Context().Value(requestInfoKey{}).(requestInfo); ok {
+		scheme = info.scheme
+	}
 	u, err := url.Parse(origin)
 	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host) && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
 }
@@ -176,7 +226,7 @@ func bearer(r *http.Request) string {
 	return strings.TrimPrefix(value, "Bearer ")
 }
 func (a *API) getSession(w http.ResponseWriter, r *http.Request) {
-	session, err := a.sessions.Get(r.PathValue("id"), bearer(r))
+	session, err := a.sessions.GetOwned(r.PathValue("id"), bearer(r), principal(r).User.ID)
 	if err != nil {
 		writeError(w, 404, "session_unavailable", err.Error())
 		return
@@ -188,7 +238,7 @@ func (a *API) deleteSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "origin_denied", "cross-origin requests are not allowed")
 		return
 	}
-	if err := a.sessions.Delete(r.PathValue("id"), bearer(r)); err != nil {
+	if err := a.sessions.DeleteOwned(r.PathValue("id"), bearer(r), principal(r).User.ID); err != nil {
 		writeError(w, 404, "session_unavailable", err.Error())
 		return
 	}

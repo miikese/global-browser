@@ -13,6 +13,7 @@
   <header class="site-header">
     <a class="brand" href="/" aria-label="Global Browser home"><span class="brand-icon" aria-hidden="true">◎</span> global<span class="brand-light">browser</span></a>
     <label for="theme">Theme<select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><span class="environment"><span class="dot"></span> Local workspace</span>
+    <nav id="account-nav" hidden aria-label="Account"><span id="account-email"></span> <a id="admin-link" href="/admin" hidden>Admin</a> <button id="logout-button" type="button">Logout</button></nav>
   </header>
   <main>
     <section class="intro" aria-labelledby="page-title">
@@ -25,7 +26,16 @@
     <section class="workspace" aria-label="Browser workspace">
       <div class="panel launch-panel">
         <div class="panel-heading"><span class="step-number">01</span><h2>Set your destination</h2><span class="small-label">LOCAL CHROMIUM</span></div>
-        <form id="session-form">
+        <form id="login-form">
+          <h3>Log in</h3>
+          <label for="login-email">Email</label>
+          <input id="login-email" type="email" required maxlength="254" autocomplete="username">
+          <label for="login-password">Password</label>
+          <input id="login-password" type="password" required maxlength="72" autocomplete="current-password">
+          <button id="login-button" type="submit">Login</button>
+          <p id="login-status" role="status" aria-live="polite">Log in to open your browser sessions.</p>
+        </form>
+        <form id="session-form" hidden>
           <fieldset id="session-fields" disabled>
             <label for="url">Website URL</label>
             <input id="url" name="url" type="url" inputmode="url" placeholder="https://example.com" required maxlength="2048" autocomplete="off" spellcheck="false" aria-describedby="url-help">

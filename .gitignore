@@ -1,4 +1,8 @@
 # Local configuration and secrets
+/data/
+accounts.json
+accounts.lock
+.accounts-*
 .env
 .env.*
 !.env.example
@@ -50,3 +54,7 @@ Thumbs.db
 node_modules/
 playwright-report/
 test-results/
+browser-profiles/
+profiles/
+.cache/
+chromium-data/

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"global-browser/internal/accounts"
 	"global-browser/internal/api"
 	"global-browser/internal/config"
 	"global-browser/internal/regions"
@@ -47,6 +48,11 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	accountStore, err := accounts.Open(cfg.AccountDataDir, cfg.AuthSessionTimeout)
+	if err != nil {
+		return err
+	}
+	defer accountStore.Close()
 	registry, err := regions.Load(cfg.RegionsFile)
 	if err != nil {
 		return err
@@ -59,7 +65,7 @@ func run(logger *slog.Logger) error {
 	resolver := &net.Resolver{PreferGo: true, StrictErrors: true}
 	validator := security.NewValidator(resolver, cfg.DNSTimeout)
 	router, err := routing.NewWithOptions(routing.Options{
-		Mode: cfg.RoutingMode, EgressGateways: cfg.EgressGateways, VerifyURL: cfg.RoutingVerifyURL,
+		Mode: cfg.RoutingMode, EgressGateways: cfg.EgressGateways, VerifyURL: cfg.RoutingVerifyURL, FallbackVerifyURL: cfg.RoutingVerifyFallbackURL,
 		WebshareUsername: cfg.WebshareUsername, WebsharePassword: cfg.WebsharePassword,
 		ProxyServers: cfg.ProxyServers, RequestTimeout: cfg.RequestTimeout,
 	}, validator)
@@ -72,12 +78,12 @@ func run(logger *slog.Logger) error {
 	}
 	localWorker.Routing = router
 	localWorker.RequestTimeout = cfg.RequestTimeout
-	service := sessions.New(registry, validator, localWorker, sessions.Options{Timeout: cfg.SessionTimeout, DisconnectTimeout: cfg.DisconnectTimeout, MaxSessions: cfg.MaxSessions, RoutingMode: cfg.RoutingMode})
+	service := sessions.New(registry, validator, localWorker, sessions.Options{Timeout: cfg.SessionTimeout, DisconnectTimeout: cfg.DisconnectTimeout, MaxSessions: cfg.MaxSessions, MaxGlobalSessions: cfg.MaxGlobalSessions, RoutingMode: cfg.RoutingMode})
 	defer service.Close()
 	server := &http.Server{
-		Addr: cfg.ListenAddr, Handler: api.New(registry, service, cfg.DefaultRegion),
+		Addr: cfg.ListenAddr, Handler: api.New(registry, service, cfg.DefaultRegion, api.Options{Accounts: accountStore, TrustedProxyCIDRs: cfg.TrustedProxyCIDRs, RateLimitPerMinute: cfg.RateLimitPerMinute, RateLimitBurst: cfg.RateLimitBurst}),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
-		WriteTimeout: cfg.NavigationTimeout + 30*time.Second, IdleTimeout: 60 * time.Second,
+		WriteTimeout: 2*cfg.RequestTimeout + cfg.NavigationTimeout + 30*time.Second, IdleTimeout: 60 * time.Second,
 		MaxHeaderBytes: 16 << 10,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -97,6 +103,7 @@ func run(logger *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 		logger.Info("shutting down")
+		accountStore.Close()
 		service.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()

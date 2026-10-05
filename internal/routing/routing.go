@@ -43,19 +43,20 @@ type Provider interface {
 	Mode() string
 }
 type Router struct {
-	mode            string
-	gateways        map[string]*url.URL
-	validator       *security.Validator
-	verificationURL string
-	gatewayDial     DialFunc
-	requestTimeout  time.Duration
+	mode                    string
+	gateways                map[string]*url.URL
+	validator               *security.Validator
+	verificationURL         string
+	fallbackVerificationURL string
+	gatewayDial             DialFunc
+	requestTimeout          time.Duration
 }
 
 type Options struct {
-	Mode, EgressGateways, VerifyURL    string
-	WebshareUsername, WebsharePassword string
-	ProxyServers                       map[string]string
-	RequestTimeout                     time.Duration
+	Mode, EgressGateways, VerifyURL, FallbackVerifyURL string
+	WebshareUsername, WebsharePassword                 string
+	ProxyServers                                       map[string]string
+	RequestTimeout                                     time.Duration
 }
 
 // Gateway URLs and credentials are environment-only, never returned to clients
@@ -71,7 +72,7 @@ func NewWithOptions(opts Options, validator *security.Validator) (*Router, error
 	if opts.RequestTimeout < 0 || opts.RequestTimeout > time.Minute {
 		return nil, errors.New("request timeout must be positive and no greater than one minute")
 	}
-	r := &Router{mode: opts.Mode, validator: validator, gateways: make(map[string]*url.URL), verificationURL: opts.VerifyURL, requestTimeout: opts.RequestTimeout}
+	r := &Router{mode: opts.Mode, validator: validator, gateways: make(map[string]*url.URL), verificationURL: opts.VerifyURL, fallbackVerificationURL: opts.FallbackVerifyURL, requestTimeout: opts.RequestTimeout}
 	if opts.Mode == "local" {
 		return r, nil
 	}
@@ -111,9 +112,17 @@ func NewWithOptions(opts Options, validator *security.Validator) (*Router, error
 	default:
 		return nil, errors.New("ROUTING_MODE must be local, provider or webshare")
 	}
-	u, err := url.Parse(opts.VerifyURL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
-		return nil, errors.New("ROUTING_VERIFY_URL must be a public HTTPS JSON endpoint")
+	for i, endpoint := range []string{opts.VerifyURL, opts.FallbackVerifyURL} {
+		if endpoint == "" && i == 1 {
+			continue
+		}
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return nil, errors.New("routing verification URLs must be public HTTPS JSON endpoints")
+		}
+		if _, err := validator.Validate(context.Background(), endpoint); err != nil {
+			return nil, errors.New("routing verification URLs must resolve only to public addresses")
+		}
 	}
 	return r, nil
 }
@@ -161,37 +170,54 @@ func (r *Router) ConfigureSession(ctx context.Context, region, gateway string) (
 // HealthCheck uses the same pinned tunnel path as browser traffic and refuses
 // redirects, malformed observations, private IPs and country mismatches.
 func (r *Router) HealthCheck(ctx context.Context, dial DialFunc, region string) (Status, error) {
+	status, retry, err := r.verifyAt(ctx, dial, region, r.verificationURL)
+	if err != nil && retry && ctx.Err() == nil && r.fallbackVerificationURL != "" && r.fallbackVerificationURL != r.verificationURL {
+		status, _, err = r.verifyAt(ctx, dial, region, r.fallbackVerificationURL)
+	}
+	return status, err
+}
+
+func (r *Router) verifyAt(ctx context.Context, dial DialFunc, region, endpoint string) (Status, bool, error) {
 	transport := &http.Transport{DialContext: dial}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: r.requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return ErrVerification }}
-	req, err := http.NewRequestWithContext(ctx, "GET", r.verificationURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
-		return Status{}, ErrVerification
+		return Status{}, false, ErrVerification
 	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, ErrAuthentication) {
-			return Status{}, errors.Join(ErrVerification, ErrAuthentication)
+			return Status{}, false, errors.Join(ErrVerification, ErrAuthentication)
 		}
-		return Status{}, ErrVerification
+		var networkError net.Error
+		retry := errors.As(err, &networkError) && (networkError.Timeout() || networkError.Temporary())
+		return Status{}, retry, ErrVerification
 	}
 	defer resp.Body.Close()
 	var observed struct {
 		IP      string `json:"ip"`
 		Country string `json:"country_code"`
+		Success *bool  `json:"success"`
+	}
+	if resp.StatusCode != http.StatusOK {
+		return Status{}, resp.StatusCode == 429 || resp.StatusCode >= 500 && resp.StatusCode <= 599, ErrVerification
 	}
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, 16384))
-	if resp.StatusCode != 200 || decoder.Decode(&observed) != nil || decoder.Decode(new(any)) != io.EOF || net.ParseIP(observed.IP) == nil ||
+	if decoder.Decode(&observed) != nil || net.ParseIP(observed.IP) == nil ||
 		len(observed.Country) != 2 || observed.Country[0] < 'A' || observed.Country[0] > 'Z' || observed.Country[1] < 'A' || observed.Country[1] > 'Z' {
-		return Status{}, ErrVerification
+		return Status{}, true, ErrVerification
 	}
 	if _, err := r.validator.Validate(ctx, "https://"+net.JoinHostPort(observed.IP, "443")); err != nil {
-		return Status{}, ErrVerification
+		return Status{}, false, ErrVerification
 	}
 	if observed.Country != region {
-		return Status{}, fmt.Errorf("%w: MISMATCH (selected %s, observed %s)", ErrVerification, region, observed.Country)
+		return Status{}, false, fmt.Errorf("%w: MISMATCH (selected %s, observed %s)", ErrVerification, region, observed.Country)
 	}
-	return Status{Mode: r.mode, Status: "verified", IP: observed.IP, Region: observed.Country}, nil
+	if decoder.Decode(new(any)) != io.EOF || observed.Success != nil && !*observed.Success {
+		return Status{}, true, ErrVerification
+	}
+	return Status{Mode: r.mode, Status: "verified", IP: observed.IP, Region: observed.Country}, false, nil
 }
 func (r *Router) dial(ctx context.Context, proxy *url.URL, address string) (net.Conn, error) {
 	connectCtx, cancel := context.WithTimeout(ctx, r.requestTimeout)

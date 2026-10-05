@@ -20,9 +20,9 @@ import (
 
 type multipleAddresses struct{ private bool }
 
-func (m multipleAddresses) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+func (m multipleAddresses) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
 	ips := []netip.Addr{netip.MustParseAddr("2606:4700:10::6814:2c85"), netip.MustParseAddr("8.8.8.8")}
-	if m.private {
+	if m.private && host == "website.example.com." {
 		ips = append(ips, netip.MustParseAddr("127.0.0.1"))
 	}
 	return ips, nil
@@ -140,7 +140,7 @@ func TestWebshareConfiguration(t *testing.T) {
 // The proxy really accepts a TCP CONNECT, then forwards the tunnel to a local
 // fixture. This exercises HTTP proxy transport without live provider credentials.
 func TestWebshareVerificationAndBrowserUseSameProxy(t *testing.T) {
-	for _, country := range []string{"JP", "ES", "PL"} {
+	for _, country := range []string{"US", "GB", "DE", "ES", "JP"} {
 		t.Run(country, func(t *testing.T) {
 			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Proxy-Authorization") != "" {

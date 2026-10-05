@@ -64,7 +64,9 @@ func TestRegionalModeAndFailures(t *testing.T) {
 					Timeout: time.Minute, DisconnectTimeout: time.Minute, MaxSessions: 1, RoutingMode: mode,
 				})
 				defer service.Close()
-				h := New(registry, service, "US")
+				store, owner, password := accountStore(t)
+				raw := New(registry, service, "US", Options{Accounts: store})
+				h := loggedInTransport(raw, loginCookie(t, raw, owner.Email, password))
 				for _, endpoint := range []string{"/api/health", "/api/regions"} {
 					w := httptest.NewRecorder()
 					h.ServeHTTP(w, httptest.NewRequest("GET", endpoint, nil))
@@ -79,7 +81,7 @@ func TestRegionalModeAndFailures(t *testing.T) {
 				if w.Code != tc.want {
 					t.Fatalf("got %d, expected %d", w.Code, tc.want)
 				}
-				if tc.want == 503 && !strings.Contains(w.Body.String(), `"code":"routing_failed"`) {
+				if tc.want == 503 && !strings.Contains(w.Body.String(), `"code":"ROUTING_FAILED"`) {
 					t.Fatal("routing error not reported")
 				}
 				if tc.want == 201 && (!strings.Contains(w.Body.String(), `"mode":"`+mode+`"`) || !strings.Contains(w.Body.String(), `"observed_region":"JP"`)) {
@@ -90,15 +92,23 @@ func TestRegionalModeAndFailures(t *testing.T) {
 	}
 }
 
-func testHandler(t *testing.T) http.Handler {
+func testHandler(t *testing.T, options ...Options) http.Handler {
 	t.Helper()
+	if len(options) == 0 {
+		// Validation tables exercise many requests; rate limiting is tested
+		// separately with the production limits and trusted client addresses.
+		options = []Options{{RateLimitPerMinute: 600, RateLimitBurst: 100}}
+	}
 	r, err := regions.Load("../../configs/regions.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := sessions.New(r, security.NewValidator(testResolver{}, time.Second), browser.Mock{})
 	t.Cleanup(s.Close)
-	return New(r, s, "US")
+	store, owner, password := accountStore(t)
+	options[0].Accounts = store
+	raw := New(r, s, "US", options...)
+	return loggedInTransport(raw, loginCookie(t, raw, owner.Email, password))
 }
 
 func TestReadEndpointsAndEmbeddedAssets(t *testing.T) {

@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Global Browser · Administration</title><link rel="stylesheet" href="/styles.css"><script type="module" src="/admin.js"></script></head>
+<body>
+<header class="site-header"><a class="brand" href="/">Global Browser</a><span id="admin-account"></span><button id="admin-refresh" type="button">Refresh</button><button id="admin-logout" type="button">Logout</button></header>
+<main class="admin-main">
+<h1>Administration</h1><p id="admin-status" role="status" aria-live="polite">Loading…</p>
+<section class="panel"><h2>System</h2><p id="admin-system"></p><p id="admin-regions"></p><p id="admin-routing"></p></section>
+<section class="panel"><h2>Accounts</h2><div class="table-wrap"><table><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Created</th><th>Last login</th><th>Sessions created</th><th>Active</th><th>Actions</th></tr></thead><tbody id="admin-users"></tbody></table></div>
+<form id="admin-create-user"><h3>Add account</h3><label for="new-email">Email</label><input id="new-email" type="email" required maxlength="254" autocomplete="off"><label for="new-password">Initial password</label><input id="new-password" type="password" required minlength="12" maxlength="72" autocomplete="new-password"><label for="new-role">Role</label><select id="new-role"><option value="USER">USER</option><option id="new-admin-role" value="ADMIN">ADMIN</option></select><button type="submit">Create account</button></form></section>
+<section class="panel"><h2>Sessions</h2><p>Recent closed sessions are retained until server restart.</p><div class="table-wrap"><table><thead><tr><th>Owner</th><th>Region</th><th>State</th><th>Created</th><th>Expiry</th><th>Status</th><th>Actions</th></tr></thead><tbody id="admin-sessions"></tbody></table></div></section>
+</main></body></html>

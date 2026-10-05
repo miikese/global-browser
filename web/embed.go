@@ -13,6 +13,7 @@ func Handler() http.Handler {
 	files := map[string]string{
 		"/": "index.html", "/index.html": "index.html",
 		"/styles.css": "styles.css", "/app.js": "app.js", "/country.js": "country.js", "/viewer.js": "viewer.js",
+		"/admin": "admin.html", "/admin.html": "admin.html", "/admin.js": "admin.js",
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, ok := files[r.URL.Path]
@@ -31,7 +32,7 @@ func Handler() http.Handler {
 			return
 		}
 		switch name {
-		case "index.html":
+		case "index.html", "admin.html":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		case "styles.css":
 			w.Header().Set("Content-Type", "text/css; charset=utf-8")

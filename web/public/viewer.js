@@ -41,6 +41,7 @@ export class Viewer {
     document.querySelector('.viewer-note').textContent = session.message + ' Click the display to type; Escape returns keyboard focus.';
     clearInterval(this.countdownTimer);
     const countdown = () => {
+      if (session.unlimited) { document.querySelector('#browser-expires').textContent = 'Owner session · no user time limit'; return; }
       const seconds = Math.max(0, Math.ceil((new Date(session.expires_at) - Date.now()) / 1000));
       document.querySelector('#browser-expires').textContent = `${seconds < 60 ? 'Expiring soon · ' : ''}${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} remaining`;
     };
@@ -48,7 +49,7 @@ export class Viewer {
     this.countdownTimer = setInterval(countdown, 1000);
     this.connect();
     clearTimeout(this.expiryTimer);
-    this.expiryTimer = setTimeout(() => this.finish('Session expired. Open a new browser to continue.'), Math.max(0, new Date(session.expires_at) - Date.now()));
+    if (!session.unlimited) this.expiryTimer = setTimeout(() => this.finish('Session expired. Open a new browser to continue.'), Math.max(0, new Date(session.expires_at) - Date.now()));
     this.root.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   setStatus(message, error = false) {
@@ -73,7 +74,7 @@ export class Viewer {
           if (this.socket === socket && !this.stopped) this.context.drawImage(bitmap, 0, 0);
           bitmap.close();
           if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ack' }));
-        } catch { socket.close(); }
+        } catch { this.setStatus('STREAM_FAILED: Browser image could not be decoded. Reconnecting…', true); socket.close(); }
         return;
       }
       const message = JSON.parse(event.data);
@@ -85,15 +86,18 @@ export class Viewer {
       } else if (message.type === 'state') {
         if (document.activeElement !== this.address) this.address.value = message.state.url;
         document.querySelector('#browser-title').textContent = message.state.title || 'Your browser';
-        if (message.state.error) this.setStatus(message.state.error, true);
+        if (message.state.error) this.setStatus(`${message.state.error_code ? message.state.error_code + ': ' : ''}${message.state.error}`, true);
         else if (Date.now() > (this.errorUntil || 0)) this.setStatus(message.state.loading ? 'Loading page…' : 'Connected · Click the display to type');
       } else if (message.type === 'error') {
         this.errorUntil = Date.now() + 7000;
-        this.setStatus(message.message, true);
+        this.setStatus(`${message.code ? message.code + ': ' : ''}${message.message}`, true);
       } else if (message.type === 'ended') {
-        const messages = { expired: 'Session expired.', crashed: 'Chromium stopped unexpectedly.', ended: 'Session ended.', disconnected: 'Session closed after disconnection.', server_stopped: 'The server stopped.' };
+        const messages = { expired: 'Session expired.', crashed: 'Chromium stopped unexpectedly.', ended: 'Session ended.', disconnected: 'Session closed after disconnection.', server_stopped: 'The server stopped.', account_closed:'Account session ended.', admin_ended:'An administrator ended this session.' };
         this.finish(`${messages[message.reason] || 'Session closed.'} Open a new browser to continue.`);
       }
+    };
+    socket.onerror = () => {
+      if (this.socket === socket && !this.stopped) this.setStatus('WEBSOCKET_FAILED: Browser connection failed. Reconnecting…', true);
     };
     socket.onclose = (event) => {
       if (this.socket !== socket || this.stopped) return;

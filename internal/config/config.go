@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 type Config struct {
 	RoutingMode, EgressGateways, RoutingVerifyURL string
+	RoutingVerifyFallbackURL                      string
 	WebshareUsername, WebsharePassword            string
 	ProxyServers                                  map[string]string
 	ListenAddr                                    string
@@ -24,12 +26,21 @@ type Config struct {
 	NavigationTimeout                             time.Duration
 	RequestTimeout                                time.Duration
 	MaxSessions                                   int
+	MaxGlobalSessions                             int
+	AccountDataDir                                string
+	AuthSessionTimeout                            time.Duration
 	BrowserPath                                   string
+	TrustedProxyCIDRs                             []netip.Prefix
+	RateLimitPerMinute, RateLimitBurst            int
 }
 
 func Load() (Config, error) {
+	portSetting := value("PORT", "8080")
+	if n, err := strconv.Atoi(portSetting); err != nil || n < 1 || n > 65535 {
+		return Config{}, fmt.Errorf("PORT must be between 1 and 65535")
+	}
 	c := Config{
-		ListenAddr:    value("LISTEN_ADDR", "127.0.0.1:8080"),
+		ListenAddr:    value("LISTEN_ADDR", net.JoinHostPort("127.0.0.1", portSetting)),
 		RegionsFile:   value("REGIONS_FILE", "configs/regions.json"),
 		DefaultRegion: strings.ToUpper(value("DEFAULT_REGION", "US")),
 	}
@@ -63,6 +74,14 @@ func Load() (Config, error) {
 	if err != nil || c.MaxSessions < 1 || c.MaxSessions > 32 {
 		return Config{}, fmt.Errorf("MAX_SESSIONS / MAX_BROWSER_SESSIONS must agree and be between 1 and 32")
 	}
+	c.MaxGlobalSessions, err = strconv.Atoi(value("MAX_GLOBAL_SESSIONS", "4"))
+	if err != nil || c.MaxGlobalSessions < 1 || c.MaxGlobalSessions > 32 {
+		return Config{}, fmt.Errorf("MAX_GLOBAL_SESSIONS must be between 1 and 32")
+	}
+	c.AccountDataDir = AccountDataDir()
+	if c.AuthSessionTimeout, err = duration("AUTH_SESSION_TIMEOUT", "12h", 7*24*time.Hour); err != nil {
+		return Config{}, err
+	}
 	c.RoutingMode = value("ROUTING_MODE", "local")
 	if c.RoutingMode != "local" && c.RoutingMode != "provider" && c.RoutingMode != "webshare" {
 		return Config{}, fmt.Errorf("ROUTING_MODE must be local, provider or webshare")
@@ -77,6 +96,23 @@ func Load() (Config, error) {
 	}
 	c.EgressGateways = os.Getenv("EGRESS_GATEWAYS")
 	c.RoutingVerifyURL = value("ROUTING_VERIFY_URL", "https://ipapi.co/json/")
+	c.RoutingVerifyFallbackURL = value("ROUTING_VERIFY_FALLBACK_URL", "https://ipwho.is/?fields=ip,country_code,success")
+	for _, raw := range strings.Split(os.Getenv("TRUSTED_PROXY_CIDRS"), ",") {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() {
+			return Config{}, fmt.Errorf("TRUSTED_PROXY_CIDRS must contain explicit IPv4/IPv6 CIDRs; trusting all peers is forbidden")
+		}
+		c.TrustedProxyCIDRs = append(c.TrustedProxyCIDRs, prefix.Masked())
+	}
+	if c.RateLimitPerMinute, err = strconv.Atoi(value("RATE_LIMIT_PER_MINUTE", "30")); err != nil || c.RateLimitPerMinute < 1 || c.RateLimitPerMinute > 600 {
+		return Config{}, fmt.Errorf("RATE_LIMIT_PER_MINUTE must be between 1 and 600")
+	}
+	if c.RateLimitBurst, err = strconv.Atoi(value("RATE_LIMIT_BURST", "10")); err != nil || c.RateLimitBurst < 1 || c.RateLimitBurst > 100 {
+		return Config{}, fmt.Errorf("RATE_LIMIT_BURST must be between 1 and 100")
+	}
 	if c.RoutingMode == "webshare" {
 		c.WebshareUsername = os.Getenv("WEBSHARE_USERNAME")
 		c.WebsharePassword = os.Getenv("WEBSHARE_PASSWORD")
@@ -92,6 +128,9 @@ func Load() (Config, error) {
 	c.BrowserPath = os.Getenv("BROWSER_PATH")
 	return c, nil
 }
+
+// Owner setup must not depend on browser/proxy settings being complete.
+func AccountDataDir() string { return value("ACCOUNT_DATA_DIR", "data") }
 
 func value(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {

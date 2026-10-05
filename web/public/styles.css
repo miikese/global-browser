@@ -85,3 +85,13 @@ button:disabled { opacity: .5; cursor: default; }
 :root[data-theme="dark"] {color-scheme: dark; --paper: #141d1a; --panel: #1c2924; --field: #202f28; --ink: #e3eee6; --muted: #afc4b5; --line: #3c5144; --green: #42835e; --soft: #293f31;}
 @media (prefers-color-scheme: dark) { :root[data-theme="system"] {color-scheme: dark; --paper: #141d1a; --panel: #1c2924; --field: #202f28; --ink: #e3eee6; --muted: #afc4b5; --line: #3c5144; --green: #42835e; --soft: #293f31;} }
 #theme { height: 32px; width: auto; }
+[hidden] { display: none !important; }
+.admin-main { max-width: 1200px; margin: 2rem auto; padding: 1rem; }
+.admin-main .panel { margin-bottom: 1.5rem; padding: 1.5rem; }
+.table-wrap { overflow-x: auto; }
+.admin-main table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+.admin-main th, .admin-main td { padding: .65rem; border-bottom: 1px solid currentColor; text-align: left; vertical-align: top; }
+.admin-main td button { margin: .2rem; padding: .4rem .6rem; }
+#admin-create-user { max-width: 28rem; margin-top: 1.5rem; }
+#account-nav { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+#account-nav button, .site-header button { padding: .4rem .75rem; }

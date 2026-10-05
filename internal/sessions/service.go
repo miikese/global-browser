@@ -32,19 +32,22 @@ type URLValidator interface {
 type Options struct {
 	Timeout, DisconnectTimeout time.Duration
 	MaxSessions                int
+	MaxGlobalSessions          int
 	RoutingMode                string
 }
 type Service struct {
-	regions   *regions.Registry
-	validator URLValidator
-	worker    browser.Worker
-	options   Options
-	ctx       context.Context
-	cancel    context.CancelFunc
-	mu        sync.Mutex
-	entries   map[string]*Entry
-	pending   int
-	wg        sync.WaitGroup
+	regions       *regions.Registry
+	validator     URLValidator
+	worker        browser.Worker
+	options       Options
+	ctx           context.Context
+	cancel        context.CancelFunc
+	mu            sync.Mutex
+	entries       map[string]*Entry
+	pending       int
+	pendingOwners map[string]int
+	history       []browser.Session
+	wg            sync.WaitGroup
 }
 
 // Entry is a lease for the authenticated controller. Metadata is immutable.
@@ -70,14 +73,26 @@ func New(registry *regions.Registry, validator URLValidator, worker browser.Work
 	if opts.Timeout <= 0 || opts.DisconnectTimeout <= 0 || opts.MaxSessions <= 0 {
 		panic("invalid session options")
 	}
+	if opts.MaxGlobalSessions <= 0 {
+		opts.MaxGlobalSessions = opts.MaxSessions
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{regions: registry, validator: validator, worker: worker, options: opts, ctx: ctx, cancel: cancel, entries: make(map[string]*Entry)}
+	return &Service{regions: registry, validator: validator, worker: worker, options: opts, ctx: ctx, cancel: cancel, entries: make(map[string]*Entry), pendingOwners: make(map[string]int)}
 }
 
 func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Session, error) {
+	return s.CreateForUser(ctx, rawURL, code, "", false, nil)
+}
+
+// HTTP callers must provide the authenticated owner. Legacy Create is used by
+// internal worker/lifecycle tests only; the API has no anonymous creation path.
+func (s *Service) CreateForUser(ctx context.Context, rawURL, code, owner string, unlimited bool, authLife context.Context) (browser.Session, error) {
 	region, ok := s.regions.Enabled(strings.ToUpper(strings.TrimSpace(code)))
 	if !ok {
 		return browser.Session{}, ErrRegion
+	}
+	if !s.regionAvailable(region) {
+		return browser.Session{}, routing.ErrUnavailable
 	}
 	validated, err := s.validator.Validate(ctx, rawURL)
 	if err != nil {
@@ -88,14 +103,30 @@ func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Sess
 		s.mu.Unlock()
 		return browser.Session{}, ErrUnavailable
 	}
-	if len(s.entries)+s.pending >= s.options.MaxSessions {
+	owned := s.pendingOwners[owner]
+	for _, entry := range s.entries {
+		if entry.Session.OwnerID == owner {
+			owned++
+		}
+	}
+	if len(s.entries)+s.pending >= s.options.MaxGlobalSessions || !unlimited && owned >= s.options.MaxSessions {
 		s.mu.Unlock()
 		return browser.Session{}, ErrCapacity
 	}
 	s.pending++
+	s.pendingOwners[owner]++
 	s.wg.Add(1)
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); s.pending--; s.mu.Unlock(); s.wg.Done() }()
+	defer func() {
+		s.mu.Lock()
+		s.pending--
+		s.pendingOwners[owner]--
+		if s.pendingOwners[owner] == 0 {
+			delete(s.pendingOwners, owner)
+		}
+		s.mu.Unlock()
+		s.wg.Done()
+	}()
 	id, err := randomHex(16)
 	if err != nil {
 		return browser.Session{}, err
@@ -105,7 +136,20 @@ func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Sess
 		return browser.Session{}, err
 	}
 	created := time.Now().UTC()
-	life, cancel := context.WithDeadline(s.ctx, created.Add(s.options.Timeout))
+	var life context.Context
+	var cancel context.CancelFunc
+	expires := created.Add(s.options.Timeout)
+	if unlimited {
+		life, cancel = context.WithCancel(s.ctx)
+		expires = time.Time{}
+	} else {
+		life, cancel = context.WithDeadline(s.ctx, expires)
+	}
+	if authLife != nil {
+		stopAuth := context.AfterFunc(authLife, cancel)
+		baseCancel := cancel
+		cancel = func() { stopAuth(); baseCancel() }
+	}
 	stop := context.AfterFunc(ctx, cancel)
 	handle, err := s.worker.Open(life, browser.Request{URL: validated, Region: region.Code, GatewayID: region.GatewayID})
 	stop()
@@ -119,7 +163,7 @@ func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Sess
 		_ = handle.Close()
 		return browser.Session{}, ErrUnavailable
 	}
-	session := browser.Session{ID: id, URL: validated, Region: region.Code, Status: "ready", Mode: "local", CreatedAt: created, LastActivity: created, ExpiresAt: created.Add(s.options.Timeout), Width: browser.Width, Height: browser.Height, Message: routing.LocalMessage}
+	session := browser.Session{OwnerID: owner, Unlimited: unlimited, Active: true, ID: id, URL: validated, Region: region.Code, Status: "ready", Mode: "local", CreatedAt: created, LastActivity: created, ExpiresAt: expires, Width: browser.Width, Height: browser.Height, Message: routing.LocalMessage}
 	session.Routing = routing.Status{Mode: "local", Status: "local"}
 	if routed, ok := handle.(interface{ RoutingStatus() routing.Status }); ok {
 		session.Routing = routed.RoutingStatus()
@@ -150,6 +194,21 @@ func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Sess
 	return session, nil
 }
 
+func (s *Service) regionAvailable(region regions.Region) bool {
+	if available, ok := s.worker.(interface{ RegionAvailable(string, string) bool }); ok {
+		return region.Enabled && available.RegionAvailable(region.Code, region.GatewayID)
+	}
+	return region.Enabled
+}
+
+func (s *Service) Regions() []regions.Region {
+	entries := s.regions.All()
+	for i := range entries {
+		entries[i].Enabled = s.regionAvailable(entries[i])
+	}
+	return entries
+}
+
 func (s *Service) watch(ctx context.Context, entry *Entry) {
 	defer s.wg.Done()
 	interval := max(time.Millisecond, min(time.Second, s.options.DisconnectTimeout/2))
@@ -159,6 +218,9 @@ func (s *Service) watch(ctx context.Context, entry *Entry) {
 		select {
 		case <-ctx.Done():
 			reason := "expired"
+			if errors.Is(ctx.Err(), context.Canceled) {
+				reason = "account_closed"
+			}
 			if s.ctx.Err() != nil {
 				reason = "server_stopped"
 			}
@@ -184,7 +246,7 @@ func (s *Service) watch(ctx context.Context, entry *Entry) {
 func (s *Service) authorized(id, token string) (*Entry, error) {
 	entry, ok := s.entries[id]
 	hash := sha256.Sum256([]byte(token))
-	if !ok || len(token) != 64 || subtle.ConstantTimeCompare(hash[:], entry.tokenHash[:]) != 1 || !time.Now().Before(entry.Session.ExpiresAt) {
+	if !ok || len(token) != 64 || subtle.ConstantTimeCompare(hash[:], entry.tokenHash[:]) != 1 || !entry.Session.Unlimited && !time.Now().Before(entry.Session.ExpiresAt) {
 		return nil, ErrUnavailable
 	}
 	select {
@@ -248,16 +310,90 @@ func (s *Service) remove(entry *Entry, reason string) {
 		s.mu.Unlock()
 		return
 	default:
+		s.wg.Add(1)
 		entry.reason = reason
 		close(entry.done)
 	}
 	s.mu.Unlock()
+	defer s.wg.Done()
 	slog.Info("session closed", "id", entry.Session.ID, "reason", reason)
 	entry.cancel()
 	_ = entry.Handle.Close()
 	s.mu.Lock()
+	closed := entry.Session
+	now := time.Now().UTC()
+	closed.Active, closed.Status, closed.CloseReason, closed.ClosedAt = false, "closed", reason, &now
+	closed.URL, closed.Message = "", "" // The admin history does not retain visited URLs.
+	s.history = append(s.history, closed)
+	if len(s.history) > 1000 {
+		s.history = append([]browser.Session(nil), s.history[len(s.history)-1000:]...)
+	}
 	delete(s.entries, entry.Session.ID)
 	s.mu.Unlock()
+}
+
+func (s *Service) GetOwned(id, token, owner string) (browser.Session, error) {
+	metadata, err := s.Get(id, token)
+	if err != nil || metadata.OwnerID != owner {
+		return browser.Session{}, ErrUnavailable
+	}
+	return metadata, nil
+}
+func (s *Service) AcquireOwned(id, token, owner string) (*Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, err := s.authorized(id, token)
+	if err != nil || entry.Session.OwnerID != owner {
+		return nil, ErrUnavailable
+	}
+	if entry.connected {
+		return nil, ErrConnected
+	}
+	entry.connected = true
+	entry.lastActivity = time.Now().UTC()
+	return entry, nil
+}
+func (s *Service) DeleteOwned(id, token, owner string) error {
+	if _, err := s.GetOwned(id, token, owner); err != nil {
+		return err
+	}
+	return s.Delete(id, token)
+}
+func (s *Service) EndUser(owner string) {
+	s.mu.Lock()
+	var entries []*Entry
+	for _, entry := range s.entries {
+		if entry.Session.OwnerID == owner {
+			entries = append(entries, entry)
+		}
+	}
+	s.mu.Unlock()
+	for _, entry := range entries {
+		s.remove(entry, "account_closed")
+	}
+}
+func (s *Service) AdminSessions() []browser.Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := append([]browser.Session(nil), s.history...)
+	for _, entry := range s.entries {
+		metadata := entry.Session
+		metadata.URL, metadata.Message = "", ""
+		metadata.LastActivity = entry.lastActivity
+		metadata.Status = "active"
+		result = append(result, metadata)
+	}
+	return result
+}
+func (s *Service) Terminate(id string) error {
+	s.mu.Lock()
+	entry, ok := s.entries[id]
+	s.mu.Unlock()
+	if !ok {
+		return ErrUnavailable
+	}
+	s.remove(entry, "admin_ended")
+	return nil
 }
 func (s *Service) Control(ctx context.Context, entry *Entry, command browser.Command) error {
 	if err := command.Validate(); err != nil {
@@ -289,6 +425,12 @@ func (s *Service) Close() {
 	s.cancel()
 	s.mu.Unlock()
 	s.wg.Wait()
+}
+
+// Context lets upgraded connections observe shutdown before authentication.
+func (s *Service) Context() context.Context { return s.ctx }
+func (s *Service) Limits() map[string]int {
+	return map[string]int{"per_user": s.options.MaxSessions, "global": s.options.MaxGlobalSessions}
 }
 func randomHex(size int) (string, error) {
 	data := make([]byte, size)

@@ -75,8 +75,9 @@ def main():
     selected = os.environ.get('REGION', '').upper()
     if selected and (len(selected) != 2 or not selected.isascii() or not selected.isalpha()):
         raise ValueError('REGION must be a two-letter country code')
-    regions = [selected] if selected else list(dict.fromkeys([*COUNTRIES, *sorted(
-        key[:2] for key in env if len(key) == 15 and key.endswith('_PROXY_SERVER'))]))
+    if selected and selected not in COUNTRIES:
+        raise ValueError('REGION must select one of the five active MVP regions')
+    regions = [selected] if selected else list(COUNTRIES)
     for key in ('ROUTING_MODE', 'WEBSHARE_USERNAME', 'WEBSHARE_PASSWORD'):
         print(f'{key} loaded: {"yes" if env.get(key) else "no"}')
     print('Region | Configured | Auth | Observed IP | Observed Country | Status', flush=True)

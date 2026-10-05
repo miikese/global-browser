@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -63,7 +64,17 @@ func Run(chrome string, navigationTimeout time.Duration) error {
 	if err := chromedp.Run(ctx, emulation.SetDeviceMetricsOverride(browser.Width, browser.Height, 1, false), network.Enable(), page.Enable(), fetch.Enable()); err != nil {
 		return err
 	}
-	runtime := &chromium{onCrash: stop, ctx: ctx, timeout: navigationTimeout, state: browser.State{URL: "about:blank"}}
+	var mainFrame cdp.FrameID
+	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		tree, err := page.GetFrameTree().Do(ctx)
+		if err == nil {
+			mainFrame = tree.Frame.ID
+		}
+		return err
+	})); err != nil {
+		return err
+	}
+	runtime := &chromium{onCrash: stop, ctx: ctx, timeout: navigationTimeout, mainFrame: mainFrame, state: browser.State{URL: "about:blank"}}
 	chromedp.ListenTarget(ctx, runtime.event)
 	// Downloads, new tabs and dialogs are outside this single-tab viewer's scope.
 	executor := cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Browser)
@@ -118,14 +129,15 @@ func serveBridge(ctx context.Context, listener net.Listener) {
 }
 
 type chromium struct {
-	onCrash   func()
-	ctx       context.Context
-	timeout   time.Duration
-	mu        sync.Mutex
-	commandMu sync.Mutex
-	state     browser.State
-	mainFrame cdp.FrameID
-	buttons   int64
+	onCrash     func()
+	ctx         context.Context
+	timeout     time.Duration
+	mu          sync.Mutex
+	commandMu   sync.Mutex
+	state       browser.State
+	mainFrame   cdp.FrameID
+	mainRequest network.RequestID
+	buttons     int64
 }
 
 func (c *chromium) event(event any) {
@@ -156,21 +168,40 @@ func (c *chromium) event(event any) {
 		if event.Frame.ParentID == "" {
 			c.mainFrame = event.Frame.ID
 			c.state.URL = event.Frame.URL
-			c.state.Error = ""
 		}
 	case *page.EventFrameStartedLoading:
 		if event.FrameID == c.mainFrame {
 			c.state.Loading = true
 			c.state.Error = ""
+			c.state.ErrorCode = ""
 		}
 	case *page.EventFrameStoppedLoading:
 		if event.FrameID == c.mainFrame {
 			c.state.Loading = false
 		}
 	case *network.EventLoadingFailed:
-		if event.Type == network.ResourceTypeDocument && !event.Canceled {
-			c.state.Error = "The page could not load. The destination may be unavailable or blocked."
+		if event.Type == network.ResourceTypeDocument && event.RequestID == c.mainRequest && !event.Canceled {
+			failure := navigationFailure(errors.New(event.ErrorText))
+			c.state.Error = failure.Message
+			c.state.ErrorCode = failure.Code
 			c.state.Loading = false
+		}
+	case *network.EventRequestWillBeSent:
+		if event.Type == network.ResourceTypeDocument && event.FrameID == c.mainFrame {
+			c.mainRequest = event.RequestID
+		}
+	case *network.EventResponseReceived:
+		if event.Type == network.ResourceTypeDocument && event.FrameID == c.mainFrame && event.Response.Status >= 400 {
+			c.state.ErrorCode = "HTTP_ERROR"
+			c.state.Error = "The website returned an HTTP error. Try another URL in this browser."
+			if event.Response.Status == 401 || event.Response.Status == 403 || event.Response.Status == 429 {
+				c.state.ErrorCode = "SITE_BLOCKED"
+				c.state.Error = "The website rejected this request. Try another URL in this browser."
+			}
+			if event.Response.Status >= 500 {
+				c.state.ErrorCode = "SITE_UNAVAILABLE"
+				c.state.Error = "The website is temporarily unavailable. Try another URL."
+			}
 		}
 	case *page.EventJavascriptDialogOpening:
 		go chromedp.Run(c.ctx, page.HandleJavaScriptDialog(false))
@@ -216,13 +247,19 @@ func (c *chromium) control(w http.ResponseWriter, r *http.Request) {
 	if err := c.execute(ctx, command); err != nil {
 		// A navigation timeout must not destroy the browser context.
 		if errors.Is(err, context.DeadlineExceeded) {
-			go chromedp.Run(c.ctx, page.StopLoading())
+			stopCtx, stopLoading := context.WithTimeout(c.ctx, 2*time.Second)
+			_ = chromedp.Run(stopCtx, page.StopLoading())
+			stopLoading()
 		}
+		failure := navigationFailure(err)
 		c.mu.Lock()
 		c.state.Loading = false
-		c.state.Error = ErrNavigation.Error()
+		c.state.Error = failure.Message
+		c.state.ErrorCode = failure.Code
 		c.mu.Unlock()
-		http.Error(w, "command failed", 422)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_ = json.NewEncoder(w).Encode(failure)
 		return
 	}
 	w.WriteHeader(200)
@@ -236,8 +273,9 @@ func (c *chromium) execute(ctx context.Context, command browser.Command) error {
 		c.mu.Lock()
 		c.state.Loading = true
 		c.state.Error = ""
+		c.state.ErrorCode = ""
 		c.mu.Unlock()
-		return chromedp.Run(ctx, chromedp.Navigate(command.URL))
+		return navigateDocument(ctx, command.URL)
 	case "reload":
 		return chromedp.Run(ctx, chromedp.Reload())
 	case "back", "forward":
@@ -301,6 +339,62 @@ func (c *chromium) execute(ctx context.Context, command browser.Command) error {
 		}
 		return chromedp.Run(ctx, event)
 	}
+}
+
+// A usable document is ready at DOMContentLoaded. Waiting for every image,
+// advertisement or third-party resource can hold the address command open even
+// after the page is visible. Match the new loader so old page events cannot
+// complete this navigation, and keep its deadline separate from browser life.
+func navigateDocument(ctx context.Context, url string) error {
+	listening, stop := context.WithCancel(ctx)
+	defer stop()
+	events := make(chan *page.EventLifecycleEvent, 16)
+	chromedp.ListenTarget(listening, func(event any) {
+		if event, ok := event.(*page.EventLifecycleEvent); ok && (event.Name == "DOMContentLoaded" || event.Name == "load") {
+			select {
+			case events <- event:
+			default:
+			}
+		}
+	})
+	var frame cdp.FrameID
+	var loader cdp.LoaderID
+	err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		var text string
+		var err error
+		frame, loader, text, _, err = page.Navigate(url).Do(ctx)
+		if err == nil && text != "" {
+			err = fmt.Errorf("page load error %s", text)
+		}
+		return err
+	}))
+	if err != nil || loader == "" {
+		return err
+	}
+	for {
+		select {
+		case event := <-events:
+			if event.FrameID == frame && event.LoaderID == loader {
+				return nil
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func navigationFailure(err error) *browser.NavigationError {
+	failure := &browser.NavigationError{Code: "SITE_UNAVAILABLE", Message: "The website could not load. Try another URL in this browser."}
+	text := err.Error()
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), strings.Contains(text, "ERR_TIMED_OUT"):
+		failure.Code, failure.Message = "NAVIGATION_TIMEOUT", "The website took too long to load. Try another URL in this browser."
+	case strings.Contains(text, "ERR_NAME_NOT_RESOLVED"), strings.Contains(text, "ERR_DNS"):
+		failure.Code, failure.Message = "DNS_FAILED", "The website hostname could not be resolved. Check the address or try another URL."
+	case strings.Contains(text, "ERR_BLOCKED"), strings.Contains(text, "ERR_TUNNEL_CONNECTION_FAILED"):
+		failure.Code, failure.Message = "SITE_BLOCKED", "The destination rejected the connection. Try another URL; this does not change the routing verification."
+	}
+	return failure
 }
 func keyCode(key string) int64 {
 	codes := map[string]int64{"Backspace": 8, "Tab": 9, "Enter": 13, "Shift": 16, "Control": 17, "Alt": 18, "Escape": 27, " ": 32, "PageUp": 33, "PageDown": 34, "End": 35, "Home": 36, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, "Delete": 46, "Meta": 91}

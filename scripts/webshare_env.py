@@ -1,14 +1,47 @@
 """Local .env handling: parse values as data, never execute shell code."""
 import os
+import getpass
+import http.cookiejar
+import json
 from pathlib import Path
 import re
 import shlex
 import tempfile
+import sys
+import urllib.request
+import warnings
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 COUNTRIES = {'JP': 'Japan', 'US': 'United States', 'GB': 'United Kingdom',
-             'DE': 'Germany', 'ES': 'Spain', 'PL': 'Poland'}
+             'DE': 'Germany', 'ES': 'Spain'}
+
+
+def prompt_credentials():
+    """Read diagnostic login credentials privately; never use process arguments."""
+    warnings.simplefilter('error', getpass.GetPassWarning)
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise ValueError('Secure interactive login is required. Run this check in your terminal.')
+    print('Email [emmanlemichel2019@gmail.com]: ', end='', file=sys.stderr, flush=True)
+    line = sys.stdin.readline()
+    if not line:
+        raise ValueError('Login input ended.')
+    return {'email': line.strip() or 'emmanlemichel2019@gmail.com',
+            'password': getpass.getpass('Password: ')}
+
+
+def authenticated_opener(base):
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    credentials = prompt_credentials()
+    request = urllib.request.Request(base.rstrip('/') + '/api/auth/login',
+                                     data=json.dumps(credentials).encode(),
+                                     headers={'Content-Type': 'application/json'})
+    try:
+        with opener.open(request, timeout=30) as response:
+            response.read()
+    finally:
+        credentials['password'] = ''
+    return opener
 
 
 def read_env(path=None):

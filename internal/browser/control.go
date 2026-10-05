@@ -21,10 +21,11 @@ type Handle interface {
 }
 
 type State struct {
-	URL     string `json:"url"`
-	Title   string `json:"title"`
-	Loading bool   `json:"loading"`
-	Error   string `json:"error,omitempty"`
+	URL       string `json:"url"`
+	Title     string `json:"title"`
+	Loading   bool   `json:"loading"`
+	Error     string `json:"error,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
 }
 type Frame struct {
 	Image []byte `json:"image"`
@@ -45,6 +46,17 @@ type Command struct {
 }
 
 var ErrCommand = errors.New("unsupported or invalid browser command")
+
+var ErrNavigation = errors.New("navigation failed; the website may be unavailable or blocked")
+
+// NavigationError describes a destination failure, never a routing verdict.
+type NavigationError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *NavigationError) Error() string { return e.Message }
+func (e *NavigationError) Unwrap() error { return ErrNavigation }
 
 func (c Command) Validate() error {
 	finite := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

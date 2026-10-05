@@ -3,12 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"global-browser/internal/browser"
-	"global-browser/internal/security"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -27,6 +26,12 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(8192)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	stopShutdown := context.AfterFunc(a.sessions.Context(), func() { cancel(); _ = conn.CloseNow() })
+	defer stopShutdown()
+	stopAuth := context.AfterFunc(principal(r).Context, func() { cancel(); _ = conn.CloseNow() })
+	defer stopAuth()
+	var wg sync.WaitGroup
+	defer func() { cancel(); _ = conn.CloseNow(); wg.Wait() }()
 	authCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 	var auth struct {
 		Type  string `json:"type"`
@@ -38,18 +43,20 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, "authentication required")
 		return
 	}
-	entry, err := a.sessions.Acquire(r.PathValue("id"), auth.Token)
+	entry, err := a.sessions.AcquireOwned(r.PathValue("id"), auth.Token, principal(r).User.ID)
 	if err != nil {
 		_ = conn.Close(websocket.StatusPolicyViolation, err.Error())
 		return
 	}
-	defer a.sessions.Release(entry)
+	defer func() { cancel(); _ = conn.CloseNow(); wg.Wait(); a.sessions.Release(entry) }()
 	if err := writeSocket(ctx, conn, map[string]any{"type": "ready", "session": entry.Session}); err != nil {
 		return
 	}
 	acknowledgements := make(chan struct{}, 1)
 	commands := make(chan browser.Command, 64)
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		defer cancel()
 		for {
 			_, data, err := conn.Read(ctx)
@@ -81,7 +88,9 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		for {
 			select {
 			case <-ctx.Done():
@@ -89,11 +98,8 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
 			case command := <-commands:
 				err := a.sessions.Control(ctx, entry, command)
 				if err != nil {
-					message := "The browser command failed. Check the destination and try again."
-					if errors.Is(err, security.ErrBlocked) || errors.Is(err, security.ErrInvalidURL) || errors.Is(err, security.ErrDNS) {
-						message = err.Error()
-					}
-					_ = writeSocket(ctx, conn, map[string]string{"type": "error", "message": message})
+					code, message := commandFailure(err)
+					_ = writeSocket(ctx, conn, map[string]string{"type": "error", "code": code, "message": message})
 				}
 			}
 		}
@@ -129,7 +135,7 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
 					continue
 				default:
 				}
-				_ = writeSocket(ctx, conn, map[string]string{"type": "error", "message": "Browser display unavailable; reconnecting…"})
+				_ = writeSocket(ctx, conn, map[string]string{"type": "error", "code": "STREAM_FAILED", "message": "Browser display unavailable; reconnecting…"})
 				return
 			}
 			if err := writeSocket(ctx, conn, map[string]any{"type": "state", "state": frame.State}); err != nil {

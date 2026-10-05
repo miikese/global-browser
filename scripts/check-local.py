@@ -5,20 +5,24 @@ import json
 import time
 import urllib.error
 import urllib.request
+from webshare_env import authenticated_opener
 
 parser = argparse.ArgumentParser()
 parser.add_argument('base', nargs='?', default='http://127.0.0.1:8080')
 parser.add_argument('--timeout-check', action='store_true')
 args = parser.parse_args()
+opener = authenticated_opener(args.base)
 
 
 def request(path, data=None, token=None, method=None):
+    if data is not None:
+        time.sleep(2.1)
     headers = {'Content-Type': 'application/json'}
     if token:
         headers['Authorization'] = 'Bearer ' + token
     req = urllib.request.Request(args.base + path, data=json.dumps(data).encode() if data else None,
                                  headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=95) as response:
+    with opener.open(req, timeout=225) as response:
         body = response.read()
         return response.status, json.loads(body) if body and path.startswith('/api/') else body
 
@@ -27,11 +31,11 @@ for path in ['/api/health', '/api/regions', '/']:
     status, body = request(path)
     assert status == 200, path
     if path == '/api/regions':
-        assert set('US GB CA DE FR NL JP SG AU ZA NG'.split()) <= {r['code'] for r in body['regions']}
+        assert {'US', 'GB', 'DE', 'ES', 'JP'} == {r['code'] for r in body['regions'] if r['enabled']}
     print('PASS', path)
 for url in ['http://127.0.0.1', 'http://localhost', 'http://169.254.169.254',
             'http://10.0.0.1', 'http://192.168.1.1', 'http://172.16.0.1',
-            'file:///etc/passwd', 'not-a-url']:
+            'http://[::1]', 'http://[fd00::1]', 'file:///etc/passwd', 'not-a-url']:
     try:
         request('/api/sessions', {'url': url, 'region': 'US'})
         raise AssertionError('unsafe URL accepted')
@@ -48,7 +52,7 @@ for region in ['US', 'JP']:
         assert status == 204
     print('PASS real session create/delete', region)
 if args.timeout_check:
-    _, session = request('/api/sessions', {'url': 'https://example.com', 'region': 'CA'})
+    _, session = request('/api/sessions', {'url': 'https://example.com', 'region': 'US'})
     try:
         for _ in range(25):
             time.sleep(1)

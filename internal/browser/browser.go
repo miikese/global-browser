@@ -17,6 +17,11 @@ type Request struct {
 }
 
 type Session struct {
+	OwnerID      string         `json:"owner_id"`
+	Unlimited    bool           `json:"unlimited"`
+	Active       bool           `json:"active"`
+	ClosedAt     *time.Time     `json:"closed_at,omitempty"`
+	CloseReason  string         `json:"close_reason,omitempty"`
 	Routing      routing.Status `json:"routing"`
 	ID           string         `json:"id"`
 	URL          string         `json:"url"`
