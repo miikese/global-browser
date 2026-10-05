@@ -19,7 +19,7 @@ class OwnerSetupTests(unittest.TestCase):
             prompt.assert_not_called()
 
     def test_password_is_only_sent_on_stdin(self):
-        password = secrets.token_urlsafe(24)
+        password = secrets.token_urlsafe(5)[:6]
         output = io.StringIO()
         output.isatty = lambda: True
 
@@ -45,7 +45,9 @@ class OwnerSetupTests(unittest.TestCase):
 
     def test_invalid_or_mismatched_password_does_not_run_helper(self):
         password = secrets.token_urlsafe(24)
-        for inputs in [(password, secrets.token_urlsafe(24)), ('', ''), ('é' * 37, 'é' * 37)]:
+        short_password = secrets.token_urlsafe(5)[:5]
+        for inputs in [(password, secrets.token_urlsafe(24)), ('', ''),
+                       (short_password, short_password), ('é' * 37, 'é' * 37)]:
             with patch('create_owner.sys.stdin.isatty', return_value=True), \
                  patch('create_owner.sys.stdout.isatty', return_value=True), \
                  patch('create_owner.sys.argv', ['create_owner.py']), \

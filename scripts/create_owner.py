@@ -20,8 +20,8 @@ def main():
     confirmation = getpass.getpass('Confirm password: ')
     if not password or password != confirmation:
         raise ValueError('A matching password and confirmation are required.')
-    if not 12 <= len(password.encode('utf-8')) <= 72:
-        raise ValueError('Password must contain between 12 and 72 UTF-8 bytes.')
+    if not 6 <= len(password.encode('utf-8')) <= 72:
+        raise ValueError('Password must contain between 6 and 72 UTF-8 bytes.')
     command = ['go', 'run', './cmd/owner']
     if sys.argv[1:] == ['--docker']:
         command = ['docker', 'compose', 'exec', '-T', 'server', '/app/owner']

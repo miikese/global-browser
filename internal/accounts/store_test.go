@@ -241,9 +241,31 @@ func TestLoginLogoutExpiryAndOwnerRotation(t *testing.T) {
 	}
 }
 
+func TestPasswordUTF8ByteLimits(t *testing.T) {
+	for _, size := range []int{6, 11, 12, 72} {
+		password := testPassword(t)[:1] + strings.Repeat("x", size-1)
+		hash, err := hashPassword(password, bcrypt.MinCost)
+		if err != nil || bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil {
+			t.Fatalf("valid %d-byte password rejected", size)
+		}
+	}
+	for _, count := range []int{3, 36} {
+		password := strings.Repeat("\u00e9", count)
+		hash, err := hashPassword(password, bcrypt.MinCost)
+		if err != nil || bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil {
+			t.Fatalf("valid %d-byte UTF-8 password rejected", len(password))
+		}
+	}
+	for _, password := range []string{"", strings.Repeat("x", 5), strings.Repeat("x", 73), strings.Repeat("\u00e9", 2), strings.Repeat("\u00e9", 37)} {
+		if _, err := hashPassword(password, bcrypt.MinCost); !errors.Is(err, ErrInput) {
+			t.Fatalf("invalid %d-byte password accepted", len(password))
+		}
+	}
+}
+
 func TestStorageFailsClosed(t *testing.T) {
 	s := testStore(t)
-	for _, password := range []string{"", strings.Repeat("x", 11), strings.Repeat("x", 73)} {
+	for _, password := range []string{"", strings.Repeat("x", 5), strings.Repeat("x", 73)} {
 		if _, err := s.CreateOwner(DefaultOwnerEmail, password); !errors.Is(err, ErrInput) {
 			t.Fatal("invalid password length accepted")
 		}

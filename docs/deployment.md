@@ -22,6 +22,10 @@ For a native deployment, run `./scripts/create-owner.sh` in a terminal using the
 
 Account records use bcrypt hashes and atomic mode-0600 writes in a mode-0700 directory, protected by an OS lock shared by the server and owner helper. Compose persists this directory in its accounts volume. Protect and back up that volume separately. Restart invalidates all logins and browser sessions while retaining accounts.
 
+Passwords must contain 6 to 72 UTF-8 bytes. The owner helper checks the byte length before sending the password through stdin, and the account store enforces the same limit before bcrypt hashing. Terminal password and confirmation input stay hidden.
+
+`go.mod` pins Go 1.26.8. An older system Go selects that toolchain automatically; toolchain verification requires the checksum database. If owner setup fails with `checksum database disabled by GOSUMDB=off`, restore the official checksum setting with `GOTOOLCHAIN=local go env -w GOSUMDB=sum.golang.org`, then rerun `./scripts/create-owner.sh`. If `GOSUMDB=off` is also exported in the shell or supplied by `.env`, remove that override. Keep the pinned project toolchain and checksum verification enabled.
+
 Log in on the main page, then open `/admin` to add USER/ADMIN accounts. USER can access only its own browser sessions. ADMIN can manage USER accounts and terminate USER sessions. SUPER_ADMIN can also manage ADMIN accounts and terminate any session. The owner cannot be disabled or demoted through the API. Role/status changes revoke the affected user's logins and close its sessions. SUPER_ADMIN bypasses per-user session count and browser duration, while global capacity, rate limiting, authentication lifetime, disconnect cleanup, SSRF policy and routing/sandbox protections remain enforced.
 
 ## Environment variable names

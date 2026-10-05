@@ -33,7 +33,7 @@ const (
 var (
 	ErrCredentials = errors.New("email or password is incorrect")
 	ErrForbidden   = errors.New("this account change is not permitted")
-	ErrInput       = errors.New("use a valid email and a password between 12 and 72 bytes")
+	ErrInput       = errors.New("use a valid email and a password between 6 and 72 UTF-8 bytes")
 	ErrExists      = errors.New("an account with this email already exists")
 	ErrStorage     = errors.New("account storage is unavailable")
 )
@@ -131,7 +131,7 @@ func NormalizeEmail(raw string) (string, error) {
 	return email, nil
 }
 func hashPassword(password string, cost int) ([]byte, error) {
-	if len(password) < 12 || len(password) > 72 {
+	if len(password) < 6 || len(password) > 72 {
 		return nil, ErrInput
 	}
 	return bcrypt.GenerateFromPassword([]byte(password), cost)
