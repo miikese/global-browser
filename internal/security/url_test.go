@@ -3,6 +3,7 @@ package security
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -120,6 +121,93 @@ func TestDNSDeadlineAndCancellation(t *testing.T) {
 	cancel()
 	if _, err := v.Validate(ctx, "https://1.1.1.1"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want cancellation", err)
+	}
+}
+
+func TestPublicAddressBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		ip      string
+		allowed bool
+	}{
+		{"10.0.0.0", false},
+		{"10.255.255.255", false},
+		{"172.15.255.255", true},
+		{"172.16.0.0", false},
+		{"172.16.0.1", false},
+		{"172.31.255.255", false},
+		{"172.32.0.1", true},
+		{"172.66.175.107", true},
+		{"172.67.69.226", true},
+		{"192.168.0.0", false},
+		{"192.168.255.255", false},
+		{"104.26.9.44", true},
+		{"104.26.8.44", true},
+		{"104.20.44.133", true},
+		{"2606:4700:20::681a:82c", true},
+		{"2606:4700:10::6814:2c85", true},
+		{"::ffff:172.16.0.1", false},
+		{"::ffff:172.67.69.226", true},
+	} {
+		t.Run(tc.ip, func(t *testing.T) {
+			addr := netip.MustParseAddr(tc.ip)
+			if got := isPublic(addr); got != tc.allowed {
+				t.Fatalf("public classification = %t, want %t", got, tc.allowed)
+			}
+			for _, literal := range []bool{true, false} {
+				v := NewValidator(resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+					if literal {
+						t.Fatal("IP literal must not reach DNS")
+					}
+					return []netip.Addr{addr}, nil
+				}), time.Second)
+				endpoint := "https://verification.example.com/json/"
+				if literal {
+					endpoint = "https://" + net.JoinHostPort(tc.ip, "443") + "/json/"
+				}
+				_, err := v.Validate(context.Background(), endpoint)
+				if tc.allowed && err != nil || !tc.allowed && !errors.Is(err, ErrBlocked) {
+					t.Fatalf("URL %s: got %v, allowed = %t", endpoint, err, tc.allowed)
+				}
+			}
+		})
+	}
+}
+
+func TestVerificationEndpointsWithCloudflareDNS(t *testing.T) {
+	for _, tc := range []struct {
+		endpoint, host string
+		ips            []string
+	}{
+		{"https://ipapi.co/json/", "ipapi.co.", []string{"104.26.9.44", "172.67.69.226", "104.26.8.44", "2606:4700:20::681a:82c", "2606:4700:20::681a:92c", "2606:4700:20::ac43:45e2"}},
+		{"https://ipwho.is/?fields=ip,country_code,success", "ipwho.is.", []string{"104.20.44.133", "172.66.175.107", "2606:4700:10::6814:2c85", "2606:4700:10::ac42:af6b"}},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			for _, unsafe := range []string{"", "172.16.0.1", "169.254.169.254", "fd00:ec2::254"} {
+				t.Run("extra-answer/"+unsafe, func(t *testing.T) {
+					ips := make([]netip.Addr, 0, len(tc.ips)+1)
+					for _, raw := range tc.ips {
+						ips = append(ips, netip.MustParseAddr(raw))
+					}
+					if unsafe != "" {
+						ips = append(ips, netip.MustParseAddr(unsafe))
+					}
+					v := NewValidator(resolverFunc(func(_ context.Context, network, host string) ([]netip.Addr, error) {
+						if network != "ip" || host != tc.host {
+							t.Fatalf("unexpected lookup: %s %s", network, host)
+						}
+						return ips, nil
+					}), time.Second)
+					got, err := v.Validate(context.Background(), tc.endpoint)
+					if unsafe != "" {
+						if !errors.Is(err, ErrBlocked) {
+							t.Fatalf("mixed public/private DNS accepted: %v", err)
+						}
+					} else if err != nil || got != tc.endpoint {
+						t.Fatalf("public verification endpoint rejected: %q, %v", got, err)
+					}
+				})
+			}
+		})
 	}
 }
 

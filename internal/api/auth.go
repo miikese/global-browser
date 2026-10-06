@@ -43,8 +43,8 @@ func (a *API) protect(next http.HandlerFunc, admin bool) http.HandlerFunc {
 		next(w, r.WithContext(context.WithValue(ctx, principalKey{}, p)))
 	}
 }
-func decodeObject(w http.ResponseWriter, r *http.Request, value any) bool {
-	if !sameOrigin(r, false) {
+func (a *API) decodeObject(w http.ResponseWriter, r *http.Request, value any) bool {
+	if !a.originAllowed(r, false) {
 		writeError(w, 403, "origin_denied", "cross-origin requests are not allowed")
 		return false
 	}
@@ -81,7 +81,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
-	if !decodeObject(w, r, &input) {
+	if !a.decodeObject(w, r, &input) {
 		return
 	}
 	select {
@@ -108,7 +108,7 @@ func (a *API) me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"user": principal(r).User})
 }
 func (a *API) logout(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r, false) {
+	if !a.originAllowed(r, false) {
 		writeError(w, 403, "origin_denied", "cross-origin requests are not allowed")
 		return
 	}
@@ -160,7 +160,7 @@ func (a *API) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		Role     string `json:"role"`
 	}
-	if !decodeObject(w, r, &input) {
+	if !a.decodeObject(w, r, &input) {
 		return
 	}
 	if input.Role == "" {
@@ -178,7 +178,7 @@ func (a *API) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		Role   string `json:"role"`
 		Status string `json:"status"`
 	}
-	if !decodeObject(w, r, &input) {
+	if !a.decodeObject(w, r, &input) {
 		return
 	}
 	if input.Role == "" && input.Status == "" {
@@ -197,7 +197,7 @@ func (a *API) adminSessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"sessions": a.sessions.AdminSessions()})
 }
 func (a *API) adminTerminate(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r, false) {
+	if !a.originAllowed(r, false) {
 		writeError(w, 403, "origin_denied", "cross-origin requests are not allowed")
 		return
 	}

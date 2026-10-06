@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,11 +15,14 @@ import (
 )
 
 func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r, true) {
-		writeError(w, 403, "origin_denied", "a matching Origin is required")
+	if !a.originAllowed(r, true) {
+		writeError(w, 403, "origin_denied", "an allowed Origin is required")
 		return
 	}
-	conn, err := websocket.Accept(w, r, nil)
+	// Accept also checks origins against the backend Host. Pass only the exact
+	// origin already authorized above; escape IPv6 brackets for its glob matcher.
+	pattern := strings.NewReplacer("[", `\[`, "]", `\]`).Replace(r.Header.Get("Origin"))
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{pattern}})
 	if err != nil {
 		return
 	}

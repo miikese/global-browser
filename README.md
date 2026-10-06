@@ -77,6 +77,7 @@ Go does not automatically load `.env`. Export settings or prefix the command. `.
 | `LISTEN_ADDR` | `127.0.0.1:8080` | Explicit literal bind IP and valid port; overrides `PORT` |
 | `PORT` | `8080` | Loopback port when no explicit bind address; Compose host port |
 | `TRUSTED_PROXY_CIDRS` | empty | Exact trusted reverse proxy peer CIDRs; forwarded headers ignored otherwise |
+| `ALLOWED_ORIGINS` | empty | Comma-separated exact HTTP(S) public origins; no wildcards or URL paths. When set, unlisted public origins are rejected; same-origin localhost development remains allowed |
 | `RATE_LIMIT_PER_MINUTE` | `30` | Per-client login, session and admin request token refill |
 | `RATE_LIMIT_BURST` | `10` | Per-client burst allowance |
 | `MAX_GLOBAL_SESSIONS` | `4` | Global browser ceiling, including SUPER_ADMIN and pending launches |
@@ -144,7 +145,7 @@ The viewer receives 1280×800 JPEG frames, at up to four frames per second. It a
 | `POST /api/sessions` | Requires login; accepts only `url` and `region`; returns 201 after initial navigation |
 | `GET /api/sessions/{id}` | Requires owner login and `Authorization: Bearer <token>` |
 | `DELETE /api/sessions/{id}` | Requires owner login and matching Bearer token; closes the worker; returns 204 |
-| `GET /api/sessions/{id}/ws` | Owner login, exact matching Origin and first-message capability authentication |
+| `GET /api/sessions/{id}/ws` | Owner login, allowed Origin and first-message capability authentication |
 | `GET, POST /api/admin/users` | ADMIN/SUPER_ADMIN user listing and permitted account creation |
 | `PATCH /api/admin/users/{id}` | Permitted role/status changes; protected owner and self changes rejected |
 | `GET /api/admin/sessions` | ADMIN/SUPER_ADMIN session metadata, without URLs or capability tokens |
@@ -163,7 +164,7 @@ The first WebSocket message must be `{"type":"authenticate","token":"..."}` with
 
 The frontend stores the capability in **sessionStorage for the current tab** to survive reloads. Ending or expiring the session clears it. A copied tab may inherit storage depending on browser behavior, but the server still permits only one controller. The capability requires a valid login for the owning account; possessing another user's token does not grant access.
 
-Initial request bodies are capped at 4096 bytes and URLs at 2048. Invalid URLs/regions return 400, DNS failures and navigation failures 422, capacity exhaustion 429, and launch failures 503. The API continues to reject cross-origin session creation and mutation. Debugging interfaces stay inside the worker's network namespace; only the app's HTTP port is exposed.
+Initial request bodies are capped at 4096 bytes and URLs at 2048. Invalid URLs/regions return 400, DNS failures and navigation failures 422, capacity exhaustion 429, and launch failures 503. The API rejects origins outside its same-origin or explicitly configured origin policy. For a Cloudflare Quick Tunnel, configure its exact public origin and the local proxy peer as described in [deployment.md](docs/deployment.md#cloudflare-quick-tunnel). Debugging interfaces stay inside the worker's network namespace; only the app's HTTP port is exposed.
 
 ## Destination security
 

@@ -106,3 +106,42 @@ func TestWebSocketBehindTrustedHTTPSProxy(t *testing.T) {
 		t.Fatal("no remote frame", err)
 	}
 }
+
+func TestForwardedHostAndProtocolRequireTrustedPeer(t *testing.T) {
+	loopback := []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+	for _, tc := range []struct {
+		name, peer, origin string
+		trusted            []netip.Prefix
+		proto, host        []string
+		allowed            bool
+		status             int
+	}{
+		{"trusted forwarded origin", "127.0.0.1:1000", cloudflareOrigin, loopback, []string{"https"}, []string{strings.TrimPrefix(cloudflareOrigin, "https://")}, true, 200},
+		{"untrusted forwarded origin", "198.51.100.8:1000", cloudflareOrigin, loopback, []string{"https"}, []string{strings.TrimPrefix(cloudflareOrigin, "https://")}, false, 200},
+		{"no proxy trust configured", "127.0.0.1:1000", cloudflareOrigin, nil, []string{"https"}, []string{strings.TrimPrefix(cloudflareOrigin, "https://")}, false, 200},
+		{"untrusted malformed headers ignored", "198.51.100.8:1000", "http://localhost:8080", loopback, []string{"garbage"}, []string{"garbage/path"}, true, 200},
+		{"duplicate host headers", "127.0.0.1:1000", cloudflareOrigin, loopback, []string{"https"}, []string{"one.example.com", "two.example.com"}, false, 400},
+		{"duplicate protocol headers", "127.0.0.1:1000", cloudflareOrigin, loopback, []string{"https", "http"}, nil, false, 400},
+		{"host contains credentials", "127.0.0.1:1000", cloudflareOrigin, loopback, []string{"https"}, []string{"user@browser.example.com"}, false, 400},
+		{"host contains a path", "127.0.0.1:1000", cloudflareOrigin, loopback, []string{"https"}, []string{"browser.example.com/path"}, false, 400},
+		{"host contains a wildcard", "127.0.0.1:1000", cloudflareOrigin, loopback, []string{"https"}, []string{"*.trycloudflare.com"}, false, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := forwarded(tc.trusted, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if sameOrigin(r, true) != tc.allowed {
+					t.Fatal("forwarding trust did not enforce the expected origin")
+				}
+			}))
+			r := httptest.NewRequest("POST", "http://localhost:8080/api/auth/login", nil)
+			r.RemoteAddr = tc.peer
+			r.Header.Set("Origin", tc.origin)
+			r.Header["X-Forwarded-Proto"] = tc.proto
+			r.Header["X-Forwarded-Host"] = tc.host
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.status {
+				t.Fatalf("status %d want %d", w.Code, tc.status)
+			}
+		})
+	}
+}

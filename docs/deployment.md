@@ -90,9 +90,22 @@ Have the server administrator install the rendered file, run `nginx -t`, then re
 
 Set `TRUSTED_PROXY_CIDRS` to only the actual peer address seen by Go. With a native same-host proxy this is the exact loopback address. With host Nginx and a Docker-published port, the peer may be the Docker bridge gateway; confirm it rather than trusting an entire private network. Leave the setting empty for direct development. All-peers CIDRs are rejected.
 
-Only a configured trusted peer can set `X-Forwarded-Proto` or `X-Forwarded-For`. The app accepts a single HTTP/HTTPS protocol value, validates all addresses, and selects the first untrusted client from the right of the chain. The template overwrites the incoming chain with the peer's actual client address. It preserves `Host`; `X-Forwarded-Host` is not trusted. If introducing more proxy hops, each hop must overwrite untrusted forwarding metadata, and only known hops may be configured as trusted.
+Only a configured trusted peer can set `X-Forwarded-Proto`, `X-Forwarded-Host` or `X-Forwarded-For`. The app accepts a single HTTP/HTTPS protocol and a single valid host, validates all addresses, and selects the first untrusted client from the right of the chain. Duplicate or malformed trusted headers are rejected; untrusted forwarding headers are ignored. The template overwrites incoming forwarding metadata with the actual request host, protocol and client address and preserves `Host`. If introducing more proxy hops, each hop must overwrite untrusted forwarding metadata, and only known hops may be configured as trusted.
 
-The frontend chooses WSS from the HTTPS page's origin and WS in local HTTP development. There is no hardcoded browser WebSocket hostname. A matching external Origin and a session token in the first WebSocket message are required. Configure access checks before upgrading the WebSocket; keep idle proxy timeouts longer than the heartbeat interval. The HTTPS configuration must be tested through the final domain after certificate setup.
+The frontend chooses WSS from the HTTPS page's origin and WS in local HTTP development. There is no hardcoded browser WebSocket hostname. An allowed external Origin and a session token in the first WebSocket message are required. Configure access checks before upgrading the WebSocket; keep idle proxy timeouts longer than the heartbeat interval. The HTTPS configuration must be tested through the final domain after certificate setup.
+
+### Cloudflare Quick Tunnel
+
+For a native same-host `cloudflared` process forwarding to `http://127.0.0.1:8080`, set these values in the ignored local `.env` and restart with `./scripts/run-local.sh`:
+
+```dotenv
+ALLOWED_ORIGINS=https://resolutions-chronicle-horses-specifics.trycloudflare.com
+TRUSTED_PROXY_CIDRS=127.0.0.1/32
+```
+
+`ALLOWED_ORIGINS` is a comma-separated list of exact HTTP(S) origins, including any nonstandard port. Paths, credentials, queries, fragments and wildcard hosts are rejected at startup. With the list set, login, API requests and WebSocket upgrades reject unlisted public origins even when a request or trusted forwarded host matches them. Same-origin development on localhost and literal loopback addresses remains allowed. Without the list, the existing same-origin policy applies. Requests without Origin remain available to non-browser API clients; cross-site browser requests without Origin are rejected, and WebSockets always require Origin. This configures accepted origins for the app's own frontend; it does not enable cross-site credentialed CORS.
+
+Update the exact allowed origin whenever the Quick Tunnel URL changes; `*.trycloudflare.com` is never an allowlist pattern. Cloudflare's `X-Forwarded-Proto: https` enables Secure login/logout cookies only through the configured trusted peer, including when the backend connection uses HTTP or its Host was rewritten. Origin alone never determines cookie security. For Docker or a remote proxy, configure the actual peer seen by Go instead of assuming loopback.
 
 ## Runtime and Docker
 

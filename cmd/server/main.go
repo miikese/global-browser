@@ -81,7 +81,7 @@ func run(logger *slog.Logger) error {
 	service := sessions.New(registry, validator, localWorker, sessions.Options{Timeout: cfg.SessionTimeout, DisconnectTimeout: cfg.DisconnectTimeout, MaxSessions: cfg.MaxSessions, MaxGlobalSessions: cfg.MaxGlobalSessions, RoutingMode: cfg.RoutingMode})
 	defer service.Close()
 	server := &http.Server{
-		Addr: cfg.ListenAddr, Handler: api.New(registry, service, cfg.DefaultRegion, api.Options{Accounts: accountStore, TrustedProxyCIDRs: cfg.TrustedProxyCIDRs, RateLimitPerMinute: cfg.RateLimitPerMinute, RateLimitBurst: cfg.RateLimitBurst}),
+		Addr: cfg.ListenAddr, Handler: api.New(registry, service, cfg.DefaultRegion, api.Options{Accounts: accountStore, TrustedProxyCIDRs: cfg.TrustedProxyCIDRs, AllowedOrigins: cfg.AllowedOrigins, RateLimitPerMinute: cfg.RateLimitPerMinute, RateLimitBurst: cfg.RateLimitBurst}),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 2*cfg.RequestTimeout + cfg.NavigationTimeout + 30*time.Second, IdleTimeout: 60 * time.Second,
 		MaxHeaderBytes: 16 << 10,

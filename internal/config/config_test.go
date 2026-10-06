@@ -15,7 +15,7 @@ func cleanEnvironment(t *testing.T) {
 			t.Setenv(name, "")
 		}
 	}
-	for _, name := range []string{"LISTEN_ADDR", "REGIONS_FILE", "DEFAULT_REGION", "DNS_TIMEOUT", "SHUTDOWN_TIMEOUT", "SESSION_TIMEOUT", "DISCONNECT_TIMEOUT", "NAVIGATION_TIMEOUT", "MAX_SESSIONS", "BROWSER_PATH", "ROUTING_MODE", "EGRESS_GATEWAYS", "ROUTING_VERIFY_URL", "SESSION_TIMEOUT_MINUTES", "NAVIGATION_TIMEOUT_SECONDS", "REQUEST_TIMEOUT", "REQUEST_TIMEOUT_SECONDS", "MAX_BROWSER_SESSIONS", "WEBSHARE_USERNAME", "WEBSHARE_PASSWORD", "ALLOW_LOCAL_ROUTING_FALLBACK", "EGRESS_VERIFY_ENABLED", "PORT", "TRUSTED_PROXY_CIDRS", "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_BURST", "ROUTING_VERIFY_FALLBACK_URL", "MAX_GLOBAL_SESSIONS", "ACCOUNT_DATA_DIR", "AUTH_SESSION_TIMEOUT"} {
+	for _, name := range []string{"LISTEN_ADDR", "REGIONS_FILE", "DEFAULT_REGION", "DNS_TIMEOUT", "SHUTDOWN_TIMEOUT", "SESSION_TIMEOUT", "DISCONNECT_TIMEOUT", "NAVIGATION_TIMEOUT", "MAX_SESSIONS", "BROWSER_PATH", "ROUTING_MODE", "EGRESS_GATEWAYS", "ROUTING_VERIFY_URL", "SESSION_TIMEOUT_MINUTES", "NAVIGATION_TIMEOUT_SECONDS", "REQUEST_TIMEOUT", "REQUEST_TIMEOUT_SECONDS", "MAX_BROWSER_SESSIONS", "WEBSHARE_USERNAME", "WEBSHARE_PASSWORD", "ALLOW_LOCAL_ROUTING_FALLBACK", "EGRESS_VERIFY_ENABLED", "PORT", "TRUSTED_PROXY_CIDRS", "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_BURST", "ROUTING_VERIFY_FALLBACK_URL", "MAX_GLOBAL_SESSIONS", "ACCOUNT_DATA_DIR", "AUTH_SESSION_TIMEOUT", "ALLOWED_ORIGINS"} {
 		t.Setenv(name, "")
 	}
 }
@@ -23,7 +23,7 @@ func cleanEnvironment(t *testing.T) {
 func TestDefaultsAndOverrides(t *testing.T) {
 	cleanEnvironment(t)
 	cfg, err := Load()
-	if err != nil || cfg.ListenAddr != "127.0.0.1:8080" || cfg.DefaultRegion != "US" || cfg.DNSTimeout != 3*time.Second {
+	if err != nil || cfg.ListenAddr != "127.0.0.1:8080" || cfg.DefaultRegion != "US" || cfg.DNSTimeout != 3*time.Second || len(cfg.AllowedOrigins) != 0 || len(cfg.TrustedProxyCIDRs) != 0 {
 		t.Fatalf("unexpected defaults: %+v, %v", cfg, err)
 	}
 	t.Setenv("DEFAULT_REGION", "gb")
@@ -40,6 +40,7 @@ func TestInvalidSettings(t *testing.T) {
 	for key, values := range map[string][]string{
 		"PORT":                         {"0", "65536", "invalid"},
 		"TRUSTED_PROXY_CIDRS":          {"localhost", "127.0.0.1", "0.0.0.0/0", "::/0"},
+		"ALLOWED_ORIGINS":              {"*", "https://*.trycloudflare.com", "*.trycloudflare.com", "null", "trycloudflare.com", "ftp://example.com", "https://user:password@example.com", "https://example.com/", "https://example.com/path", "https://example.com?", "https://example.com#", "https://example.com:0", "https://example.com:65536", "https://example.com:", "https://example.com https://other.example.com", "https://[::1", "https://[localhost]", "https://example.com, https://*.trycloudflare.com"},
 		"RATE_LIMIT_PER_MINUTE":        {"0", "601", "invalid"},
 		"RATE_LIMIT_BURST":             {"0", "101", "invalid"},
 		"MAX_GLOBAL_SESSIONS":          {"0", "33", "invalid"},
@@ -76,9 +77,13 @@ func TestDeploymentConfiguration(t *testing.T) {
 	cleanEnvironment(t)
 	t.Setenv("PORT", "9000")
 	t.Setenv("TRUSTED_PROXY_CIDRS", "127.0.0.1/32, ::1/128")
+	t.Setenv("ALLOWED_ORIGINS", " https://resolutions-chronicle-horses-specifics.trycloudflare.com, https://BROWSER.example.com:443, http://localhost:9000 ")
 	cfg, err := Load()
-	if err != nil || cfg.ListenAddr != "127.0.0.1:9000" || len(cfg.TrustedProxyCIDRs) != 2 {
+	if err != nil || cfg.ListenAddr != "127.0.0.1:9000" || len(cfg.TrustedProxyCIDRs) != 2 || len(cfg.AllowedOrigins) != 3 {
 		t.Fatal("deployment settings not loaded", err)
+	}
+	if cfg.AllowedOrigins[0] != "https://resolutions-chronicle-horses-specifics.trycloudflare.com" || cfg.AllowedOrigins[1] != "https://browser.example.com" || cfg.AllowedOrigins[2] != "http://localhost:9000" {
+		t.Fatal("allowed origins were not normalized", cfg.AllowedOrigins)
 	}
 	t.Setenv("LISTEN_ADDR", "0.0.0.0:8081")
 	cfg, err = Load()

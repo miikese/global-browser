@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"global-browser/internal/security"
 )
 
 type Config struct {
@@ -31,6 +33,7 @@ type Config struct {
 	AuthSessionTimeout                            time.Duration
 	BrowserPath                                   string
 	TrustedProxyCIDRs                             []netip.Prefix
+	AllowedOrigins                                []string
 	RateLimitPerMinute, RateLimitBurst            int
 }
 
@@ -97,6 +100,16 @@ func Load() (Config, error) {
 	c.EgressGateways = os.Getenv("EGRESS_GATEWAYS")
 	c.RoutingVerifyURL = value("ROUTING_VERIFY_URL", "https://ipapi.co/json/")
 	c.RoutingVerifyFallbackURL = value("ROUTING_VERIFY_FALLBACK_URL", "https://ipwho.is/?fields=ip,country_code,success")
+	for _, raw := range strings.Split(os.Getenv("ALLOWED_ORIGINS"), ",") {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		origin, err := security.ParseOrigin(strings.TrimSpace(raw))
+		if err != nil {
+			return Config{}, fmt.Errorf("ALLOWED_ORIGINS: %w", err)
+		}
+		c.AllowedOrigins = append(c.AllowedOrigins, origin)
+	}
 	for _, raw := range strings.Split(os.Getenv("TRUSTED_PROXY_CIDRS"), ",") {
 		if strings.TrimSpace(raw) == "" {
 			continue

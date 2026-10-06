@@ -8,13 +8,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"global-browser/internal/security"
 )
 
 type requestInfoKey struct{}
-type requestInfo struct{ scheme, clientIP string }
+type requestInfo struct{ scheme, host, clientIP string }
 
 // Only the immediate, explicitly trusted peer can supply forwarding metadata.
-// Host must be preserved by the reverse proxy; X-Forwarded-Host is never used.
+// Untrusted forwarding headers never influence origin checks or cookie security.
 func forwarded(trusted []netip.Prefix, next http.Handler) http.Handler {
 	contains := func(ip netip.Addr) bool {
 		for _, prefix := range trusted {
@@ -27,7 +29,7 @@ func forwarded(trusted []netip.Prefix, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		peer, _ := netip.ParseAddr(host)
-		info := requestInfo{scheme: "http", clientIP: host}
+		info := requestInfo{scheme: "http", host: r.Host, clientIP: host}
 		if r.TLS != nil {
 			info.scheme = "https"
 		}
@@ -38,6 +40,14 @@ func forwarded(trusted []netip.Prefix, next http.Handler) http.Handler {
 					return
 				}
 				info.scheme = raw
+			}
+			if raw := strings.Join(r.Header.Values("X-Forwarded-Host"), ","); raw != "" {
+				origin, err := security.ParseOrigin(info.scheme + "://" + raw)
+				if err != nil {
+					writeError(w, 400, "invalid_forwarded_headers", "invalid forwarded host")
+					return
+				}
+				info.host = strings.TrimPrefix(origin, info.scheme+"://")
 			}
 			if raw := strings.Join(r.Header.Values("X-Forwarded-For"), ","); raw != "" {
 				chain := strings.Split(raw, ",")

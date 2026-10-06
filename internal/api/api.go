@@ -8,7 +8,6 @@ import (
 	"mime"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
 
 	"global-browser/internal/accounts"
@@ -22,17 +21,19 @@ import (
 )
 
 type API struct {
-	regions       *regions.Registry
-	sessions      *sessions.Service
-	defaultRegion string
-	creationSlots chan struct{}
-	loginSlots    chan struct{}
-	accounts      *accounts.Store
+	regions        *regions.Registry
+	sessions       *sessions.Service
+	defaultRegion  string
+	creationSlots  chan struct{}
+	loginSlots     chan struct{}
+	accounts       *accounts.Store
+	allowedOrigins map[string]struct{}
 }
 
 type Options struct {
 	Accounts                           *accounts.Store
 	TrustedProxyCIDRs                  []netip.Prefix
+	AllowedOrigins                     []string
 	RateLimitPerMinute, RateLimitBurst int
 }
 
@@ -42,6 +43,16 @@ func New(registry *regions.Registry, service *sessions.Service, defaultRegion st
 		opts = options[0]
 	}
 	a := &API{regions: registry, sessions: service, defaultRegion: defaultRegion, creationSlots: make(chan struct{}, 16), loginSlots: make(chan struct{}, 4), accounts: opts.Accounts}
+	if len(opts.AllowedOrigins) > 0 {
+		a.allowedOrigins = make(map[string]struct{}, len(opts.AllowedOrigins))
+		for _, raw := range opts.AllowedOrigins {
+			// Config.Load rejects invalid entries. Direct callers also fail closed:
+			// an invalid entry never becomes an origin pattern or a default policy.
+			if origin, err := security.ParseOrigin(raw); err == nil {
+				a.allowedOrigins[origin] = struct{}{}
+			}
+		}
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", a.health)
 	mux.HandleFunc("GET /api/regions", a.listRegions)
@@ -69,7 +80,7 @@ func New(registry *regions.Registry, service *sessions.Service, defaultRegion st
 		writeError(w, http.StatusNotFound, "not_found", "endpoint not found")
 	})
 	mux.Handle("/", a.static(web.Handler()))
-	return headers(forwarded(opts.TrustedProxyCIDRs, rateLimited(mux, opts.RateLimitPerMinute, opts.RateLimitBurst)))
+	return headers(forwarded(opts.TrustedProxyCIDRs, a.checkOrigin(rateLimited(mux, opts.RateLimitPerMinute, opts.RateLimitBurst))))
 }
 
 func (a *API) health(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +98,7 @@ func (a *API) listRegions(w http.ResponseWriter, r *http.Request) {
 func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	// Browsers send Origin on cross-origin POSTs. Non-browser clients may omit it.
 	// No CORS headers are enabled, and JSON requests require a preflight cross-origin.
-	if !sameOrigin(r, false) {
+	if !a.originAllowed(r, false) {
 		writeError(w, http.StatusForbidden, "origin_denied", "cross-origin session creation is not allowed")
 		return
 	}
@@ -203,21 +214,6 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func sameOrigin(r *http.Request, required bool) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return !required && r.Header.Get("Sec-Fetch-Site") != "cross-site"
-	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	if info, ok := r.Context().Value(requestInfoKey{}).(requestInfo); ok {
-		scheme = info.scheme
-	}
-	u, err := url.Parse(origin)
-	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host) && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
-}
 func bearer(r *http.Request) string {
 	value := r.Header.Get("Authorization")
 	if !strings.HasPrefix(value, "Bearer ") {
@@ -234,7 +230,7 @@ func (a *API) getSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, session)
 }
 func (a *API) deleteSession(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r, false) {
+	if !a.originAllowed(r, false) {
 		writeError(w, 403, "origin_denied", "cross-origin requests are not allowed")
 		return
 	}
