@@ -48,6 +48,22 @@ type Service struct {
 	pendingOwners map[string]int
 	history       []browser.Session
 	wg            sync.WaitGroup
+	onClose       func(string)
+	routeHealth   map[string]RouteHealth
+}
+
+type RouteHealth struct {
+	Region    string     `json:"region"`
+	Status    string     `json:"status"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+}
+
+// Policy is calculated by the account store. It can only tighten ordinary
+// infrastructure limits; global capacity and destination checks remain intact.
+type Policy struct {
+	Timeout     time.Duration
+	Concurrent  int
+	AccessUntil *time.Time
 }
 
 // Entry is a lease for the authenticated controller. Metadata is immutable.
@@ -77,7 +93,7 @@ func New(registry *regions.Registry, validator URLValidator, worker browser.Work
 		opts.MaxGlobalSessions = opts.MaxSessions
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{regions: registry, validator: validator, worker: worker, options: opts, ctx: ctx, cancel: cancel, entries: make(map[string]*Entry), pendingOwners: make(map[string]int)}
+	return &Service{regions: registry, validator: validator, worker: worker, options: opts, ctx: ctx, cancel: cancel, entries: make(map[string]*Entry), pendingOwners: make(map[string]int), routeHealth: make(map[string]RouteHealth)}
 }
 
 func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Session, error) {
@@ -87,6 +103,9 @@ func (s *Service) Create(ctx context.Context, rawURL, code string) (browser.Sess
 // HTTP callers must provide the authenticated owner. Legacy Create is used by
 // internal worker/lifecycle tests only; the API has no anonymous creation path.
 func (s *Service) CreateForUser(ctx context.Context, rawURL, code, owner string, unlimited bool, authLife context.Context) (browser.Session, error) {
+	return s.CreateWithPolicy(ctx, rawURL, code, owner, unlimited, authLife, Policy{})
+}
+func (s *Service) CreateWithPolicy(ctx context.Context, rawURL, code, owner string, unlimited bool, authLife context.Context, policy Policy) (browser.Session, error) {
 	region, ok := s.regions.Enabled(strings.ToUpper(strings.TrimSpace(code)))
 	if !ok {
 		return browser.Session{}, ErrRegion
@@ -109,7 +128,11 @@ func (s *Service) CreateForUser(ctx context.Context, rawURL, code, owner string,
 			owned++
 		}
 	}
-	if len(s.entries)+s.pending >= s.options.MaxGlobalSessions || !unlimited && owned >= s.options.MaxSessions {
+	concurrent := s.options.MaxSessions
+	if policy.Concurrent > 0 {
+		concurrent = min(concurrent, policy.Concurrent)
+	}
+	if len(s.entries)+s.pending >= s.options.MaxGlobalSessions || !unlimited && owned >= concurrent {
 		s.mu.Unlock()
 		return browser.Session{}, ErrCapacity
 	}
@@ -138,7 +161,14 @@ func (s *Service) CreateForUser(ctx context.Context, rawURL, code, owner string,
 	created := time.Now().UTC()
 	var life context.Context
 	var cancel context.CancelFunc
-	expires := created.Add(s.options.Timeout)
+	timeout := s.options.Timeout
+	if policy.Timeout > 0 {
+		timeout = min(timeout, policy.Timeout)
+	}
+	expires := created.Add(timeout)
+	if policy.AccessUntil != nil && policy.AccessUntil.Before(expires) {
+		expires = *policy.AccessUntil
+	}
 	if unlimited {
 		life, cancel = context.WithCancel(s.ctx)
 		expires = time.Time{}
@@ -155,6 +185,9 @@ func (s *Service) CreateForUser(ctx context.Context, rawURL, code, owner string,
 	stop()
 	if err != nil {
 		cancel()
+		if errors.Is(err, routing.ErrAuthentication) || errors.Is(err, routing.ErrVerification) || errors.Is(err, routing.ErrUnavailable) {
+			s.recordRouteHealth(region.Code, "Routing verification failed")
+		}
 		slog.Warn("session launch or routing failure", "region", region.Code)
 		return browser.Session{}, err
 	}
@@ -176,6 +209,7 @@ func (s *Service) CreateForUser(ctx context.Context, rawURL, code, owner string,
 	}
 	if session.Routing.Status == "verified" {
 		session.Message = "Regional routing verified: " + session.Routing.Region + " · " + session.Routing.IP
+		s.recordRouteHealth(region.Code, "Verified")
 	}
 	slog.Info("session created", "id", id, "region", region.Code, "routing", session.Routing.Status)
 	entry := &Entry{lastActivity: created, Session: session, Handle: handle, tokenHash: sha256.Sum256([]byte(token)), done: make(chan struct{}), cancel: cancel, disconnectedAt: time.Now()}
@@ -329,8 +363,14 @@ func (s *Service) remove(entry *Entry, reason string) {
 		s.history = append([]browser.Session(nil), s.history[len(s.history)-1000:]...)
 	}
 	delete(s.entries, entry.Session.ID)
+	onClose := s.onClose
 	s.mu.Unlock()
+	if onClose != nil {
+		onClose(entry.Session.ID)
+	}
 }
+
+func (s *Service) SetOnClose(fn func(string)) { s.mu.Lock(); defer s.mu.Unlock(); s.onClose = fn }
 
 func (s *Service) GetOwned(id, token, owner string) (browser.Session, error) {
 	metadata, err := s.Get(id, token)
@@ -445,4 +485,31 @@ func (s *Service) Mode() string {
 		return s.options.RoutingMode
 	}
 	return "local"
+}
+
+func (s *Service) recordRouteHealth(region, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	s.routeHealth[region] = RouteHealth{Region: region, Status: status, CheckedAt: &now}
+}
+func (s *Service) RouteHealth() []RouteHealth {
+	regions := s.Regions()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := []RouteHealth{}
+	for _, region := range regions {
+		health, ok := s.routeHealth[region.Code]
+		if !ok {
+			health = RouteHealth{Region: region.Code, Status: "Configured; not checked since server restart"}
+			if !region.Enabled {
+				health.Status = "Not configured"
+			}
+			if s.Mode() == "local" {
+				health.Status = "Local routing; geographic egress unverified"
+			}
+		}
+		result = append(result, health)
+	}
+	return result
 }

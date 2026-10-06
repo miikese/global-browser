@@ -33,12 +33,15 @@ def prompt_credentials():
 def authenticated_opener(base):
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     credentials = prompt_credentials()
+    with opener.open(base.rstrip('/') + '/api/auth/csrf', timeout=30) as response:
+        csrf = json.load(response)['csrf_token']
     request = urllib.request.Request(base.rstrip('/') + '/api/auth/login',
                                      data=json.dumps(credentials).encode(),
-                                     headers={'Content-Type': 'application/json'})
+                                     headers={'Content-Type': 'application/json', 'X-CSRF-Token': csrf})
     try:
         with opener.open(request, timeout=30) as response:
-            response.read()
+            result = json.load(response)
+            opener.addheaders = [('X-CSRF-Token', result['csrf_token'])]
     finally:
         credentials['password'] = ''
     return opener

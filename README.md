@@ -6,13 +6,47 @@ Deployment preparation and the remaining server setup actions are documented in 
 
 **Local routing is the default.** Selecting a country does not change the external IP until authorized regional infrastructure is configured and outbound verification passes. Generic HTTPS gateways and Webshare country proxies are supported; no live provider credentials are bundled.
 
-## Accounts and owner setup
+## Accounts, free access and subscriptions
 
-Run `./scripts/create-owner.sh` in your terminal to create or rotate the protected owner, `emmanlemichel2019@gmail.com`. The helper prompts twice with password echo disabled, sends credentials through stdin, and stores only a bcrypt hash in private, ignored account storage. No password is bundled, accepted as a command argument or printed. The server never creates an account automatically. Log in through the main page afterward; use `/admin` to create and manage permitted USER/ADMIN accounts and inspect or terminate sessions.
+Create an account at `/signup` with an email, password and confirmation. Public signup always creates an enabled **USER**, never an administrator. Email addresses are trimmed and lowercased without provider-specific rewriting. New public passwords require 12–72 UTF-8 bytes and use bcrypt at cost 12. Duplicate normalized emails are rejected. Log in at `/login` or on the browser page, and log out through navigation.
 
-USER accounts can control only their own sessions. ADMIN accounts can create and manage USER accounts and terminate USER sessions. SUPER_ADMIN can also manage ADMIN accounts, inspect all sessions and terminate any active session. The protected owner cannot be disabled, demoted or replaced through the API. SUPER_ADMIN bypasses the per-user session count and browser duration; global capacity, login expiry/revocation, disconnect cleanup, rate limits, routing verification, SSRF checks and browser isolation still apply. All five configured regions remain available to the owner.
+Use `/account` for account status, plan, free and paid expiry dates, days remaining, session allowances, persistent daily usage and recent notifications. Expired accounts can still log in, read notifications and view account/pricing pages. Suspended accounts can do those things too, but cannot start browsers. Disabled accounts cannot log in. An expired free user sees: “Your free access has expired. Choose a plan to continue.”
 
-Login uses an HttpOnly, SameSite=Strict cookie with Secure enabled for HTTPS, including a configured trusted reverse proxy. Browser sessions also require their capability token and authenticated account ownership. Logout closes that user's browser sessions; account status/role changes revoke logins and close existing controllers. Accounts persist in `ACCOUNT_DATA_DIR` (default `data`), while login sessions and browser sessions are ephemeral. Keep this directory private and back it up separately from source code.
+Run `./scripts/create-owner.sh` in your terminal to create or rotate the protected owner. Its default email is `emmanlemichel2019@gmail.com`; passwords are entered privately, never bundled, logged or passed as command arguments. Existing owner credentials are preserved by the database migration. The server does not create a default owner/password.
+
+`/admin` provides Overview, Users, Plans, Free Mode, Notifications, System, browser sessions and Audit Log. Administrators can search/view accounts, enable/disable/suspend/restore users, extend free or paid access, set exact expiry dates, give complimentary access, assign a plan and manually activate/cancel/suspend/restore subscriptions. ADMIN manages USER accounts; SUPER_ADMIN also manages ADMIN accounts. Client requests cannot create or promote a SUPER_ADMIN, change the protected owner, or change the acting administrator's own role/status. Sensitive business mutations are audited with public before/after values.
+
+Free mode starts **disabled**, with no trial length selected. In Admin → Free Mode, choose the number of free days, daily sessions, session minutes and concurrent sessions, then enable it. These values live in the database. New accounts receive a fixed start/expiry when free mode is enabled. Changing global days does not rewrite existing accounts. Disabling free mode prevents new free sessions without deleting dates; a specific complimentary grant can remain available. Administrators can explicitly adjust existing users' expiry. Daily usage resets at midnight UTC.
+
+Create plans in Admin → Plans. Each plan has a name, description/benefits, duration in days, WEEKLY/MONTHLY/CUSTOM billing period, independent NGN and USD prices, availability and browser limits. `/pricing` displays the configured free offer and enabled plans, with **₦ NGN / $ USD** selection. No plan or price is preselected. Prices are stored as integer kobo/cents, and decimal form inputs are parsed exactly. There is no exchange-rate conversion. Disabled plans are hidden publicly; existing subscriptions retain their purchased plan snapshot and limits.
+
+Subscriptions support PENDING, ACTIVE, EXPIRED, CANCELLED and SUSPENDED. Admin activation is a recorded manual grant, not payment verification. Expired or inactive subscriptions cannot authorize browser launches. Renewal is manual; no automatic charging or recurring billing exists. Browser duration is bounded by the plan/free setting, remaining access and infrastructure timeout. Concurrent limits are bounded by both the business allowance and infrastructure ceilings. Pending launches reserve quota atomically; failed launches release it. Successful daily usage survives logout and restart. Account suspension, disabling and subscription cancellation close existing sessions.
+
+USER controls only their own sessions. SUPER_ADMIN bypasses ordinary application quotas and expiry, while global capacity, authentication, disconnect cleanup, rate limits, origin checks, routing verification, SSRF checks and browser isolation still apply. ADMIN can access browsers without a subscription but remains subject to ordinary infrastructure duration/concurrency limits.
+
+`/notifications` shows private in-app updates and unread counts, with mark-read and mark-all-read actions. Expiry processing runs at startup and every minute. Default reminders are 3 days, 1 day and expiration; administrators configure intervals and expiry notifications. Unique reminder keys prevent duplicates across restarts. A non-intrusive browser/account banner links to plans when access is expiring or expired. IN_APP is implemented; EMAIL_READY is reserved for future delivery, and no external email service is required.
+
+## Database and payment architecture
+
+`ACCOUNT_DATA_DIR/global-browser.sqlite` stores users, plans, subscriptions, payments, notifications, system_settings, usage_records and admin_audit_logs, plus schema_migrations and payment_events. The database and lock files are private; the directory is mode 0700 and database mode 0600. [Migration 001](internal/accounts/migrations/001_business.sql) runs transactionally on startup and imports existing `accounts.json` users, IDs, bcrypt hashes, roles and totals once. The original JSON is retained as a private recovery copy and is no longer authoritative. Back up the complete private data directory while the server is stopped; do not replace a live SQLite file with an old JSON copy.
+
+Login sessions remain ephemeral and use only hashed random tokens in memory. SQLite transactions, SQL parameters, an OS account lock and an exclusive server lease serialize mutations and prevent a second server from resetting live reservations. Only one browser server should use a database. The owner CLI can safely run alongside it. Restart invalidates logins and browser controllers while retaining accounts, subscriptions, prices, notifications, audits and successful usage.
+
+[`internal/payments`](internal/payments/provider.go) defines a provider-independent PaymentProvider with InitializePayment, VerifyPayment, HandleWebhook and Refund. No provider or payment HTTP endpoint is installed. Future initialization must use the server's plan/currency quote; settlement requires verified server-side confirmation, matching provider/reference/amount/currency, unique events and a unique payment-to-subscription link. Webhook adapters must validate signatures against the raw body and enforce their replay window. Card numbers/CVV, webhook bodies and provider secrets are never stored in payment records. Payment secrets belong only in environment configuration. Actual payment processing and email delivery are not implemented yet.
+
+## Keep running on this device
+
+The existing `.env` loader is used by the installed server helper; exported infrastructure values take precedence. Business changes are made in Admin, without editing `.env`.
+
+```sh
+./scripts/install-local-service.sh
+systemctl --user status global-browser.service
+systemctl --user restart global-browser.service
+# Stop when needed:
+systemctl --user stop global-browser.service
+```
+
+The user service builds the embedded app, starts it in this project directory, restarts after failure and starts with the user's systemd session. It uses an installed native Chrome under `/opt` when BROWSER_PATH is unset. It does not change proxy credentials. This keeps the app running after the terminal closes; automatic startup before login requires host-level user lingering, which this installer does not change. After code changes, rerun the installer and restart the service to load the rebuilt binary.
 
 ## Start locally
 
@@ -58,8 +92,8 @@ Run from the project root or set `REGIONS_FILE` to an absolute path. The fronten
 
 ## Try it
 
-1. Enter `https://example.com`, choose **JP**, and click **Open Browser**.
-2. Wait for the remote display. The session records JP and still clearly says local browsing.
+1. Log in with the owner account, or sign up and have Admin configure free access or grant a plan. Enter `https://example.com`, choose a configured region, and click **Open Browser**.
+2. Wait for the remote display. Webshare mode must show “Webshare routing” and a verified matching egress country; local mode clearly states that region selection does not change the IP.
 3. Click links inside the display. Use Back, Forward, Reload, and the address field. Navigate to a public page with a form to try typing and scrolling. Click the display to give it keyboard focus; Escape returns focus to the surrounding UI.
 4. Try `http://127.0.0.1`, `http://169.254.169.254`, or `file:///etc/passwd` in the browser address field. They must be rejected without ending the current session.
 5. Reload this application's page. The tab's temporary token restores the session. A brief dropped WebSocket also reconnects automatically.
@@ -114,7 +148,8 @@ Browser UI (plain JS / canvas)
   │ create session / Bearer-protected read and delete
   │ same-origin WebSocket, first-message token authentication
   ▼
-Go API → session manager → browser.Worker / browser.Handle
+Go API → account/entitlement store (private SQLite)
+         → session manager → browser.Worker / browser.Handle
                               │ private Unix-socket control protocol
                               ▼
                      per-session bubblewrap sandbox
@@ -139,6 +174,12 @@ The viewer receives 1280×800 JPEG frames, at up to four frames per second. It a
 | --- | --- |
 | `GET /api/health` | `{"status":"ok","mode":"local"}` (or provider/webshare); process liveness |
 | `GET /api/regions` | Registry, default region and local mode |
+| `GET /api/auth/csrf` | Token exchange for login/signup and authenticated mutations |
+| `POST /api/auth/signup` | Email, password and confirm_password; always USER |
+| `GET /api/pricing` | Database-configured free offer and enabled plans |
+| `GET /api/account` | Current account, access, allowances and private notifications |
+| `GET /api/notifications` | Current user notifications and unread count |
+| `POST /api/notifications/{id}/read`, `POST /api/notifications/read-all` | User-scoped read actions |
 | `POST /api/auth/login` | Email/password JSON; issues the protected login cookie |
 | `GET /api/auth/me` | Current logged-in account |
 | `POST /api/auth/logout` | Revokes login and closes the user's browser sessions |
@@ -150,7 +191,16 @@ The viewer receives 1280×800 JPEG frames, at up to four frames per second. It a
 | `PATCH /api/admin/users/{id}` | Permitted role/status changes; protected owner and self changes rejected |
 | `GET /api/admin/sessions` | ADMIN/SUPER_ADMIN session metadata, without URLs or capability tokens |
 | `DELETE /api/admin/sessions/{id}` | Permitted administrator termination |
-| `GET /api/admin/system` | ADMIN/SUPER_ADMIN health, regions and global/per-user limits |
+| `GET /api/admin/system` | ADMIN/SUPER_ADMIN health, configured regions, last routing observations and infrastructure limits |
+| `GET /api/admin/overview`, `GET /api/admin/audit` | Persistent usage metrics and latest audit entries |
+| `GET /api/admin/users/{id}` | Account detail and subscriptions |
+| `POST /api/admin/users/{id}/access` | Free/paid extension or exact expiry |
+| `POST /api/admin/users/{id}/subscriptions` | Manual plan activation |
+| `PATCH /api/admin/users/{id}/subscriptions/{sub}` | Cancellation, suspension or restore |
+| `GET, POST /api/admin/plans`, `PUT /api/admin/plans/{id}` | Plan and independent currency-price management |
+| `GET, PUT /api/admin/settings` | Free mode and reminder settings |
+
+All non-read authenticated HTTP requests require `X-CSRF-Token`, tied to the login cookie. Anonymous signup/login uses an HttpOnly SameSite=Strict CSRF cookie from `/api/auth/csrf`; the returned token is sent in the header. Exact origin checks and JSON/body limits remain enforced. HTTPS auth and CSRF cookies are Secure, including behind explicitly trusted proxies. Admin read requests use a separate bounded allowance so dashboard refreshes do not exhaust mutation limits.
 
 Use the logged-in main page to create sessions. The existing HTTP diagnostic prompts privately for a login and checks creation, deletion and SSRF policy:
 
@@ -206,6 +256,8 @@ GOMEMLIMIT=256MiB GOGC=30 GOMAXPROCS=2 go test -p 1 ./...
 GOMEMLIMIT=256MiB GOGC=30 GOMAXPROCS=2 go test -p 1 -race ./...
 ```
 
+The default suite also verifies signup normalization/role safety, fixed trial dates, expired login, atomic daily/concurrent quotas, plan pricing and snapshots, manual subscriptions, reminder windows/idempotency, notification ownership, admin authorization, secret-free audits, SQLite import and verified-payment settlement.
+
 The default suite uses deterministic mock workers and DNS; it does not launch Chromium or require public network access. It covers the original URL policy, connection-time DNS rebinding rejection, redirect blocking, private egress lifecycle, ownership, cross-session tokens, capacity, expiry, reconnects, origin restrictions and streaming authentication.
 
 With the application running, an opt-in real-browser smoke check is:
@@ -222,7 +274,7 @@ Append `--public-only` to check the two public HTTPS pages without depending on 
 
 The display is a low-frame-rate image stream, not video/audio streaming. There is one page per session; no tabs, downloads, uploads, clipboard readback, persistent profiles, extensions or media capture. Plain `ws://` website upgrades are blocked; `wss://` can use the TLS tunnel. Headless-incompatible sites, unsupported URL ports, certificate errors, sites requiring popups, and some browser keyboard shortcuts will not work. Large pasted text is limited. There is no semantic remote DOM for screen readers, full IME/mobile keyboard support, or guaranteed compatibility with every website.
 
-Browser and login sessions disappear on restart; account records persist. Cleanup of the browser/profile is enforced by the namespace process lifetime, including parent death. A hard crash may leave an empty private host IPC directory under `/tmp`; normal shutdown removes it. Health reports server liveness, not a completed browser launch. CPU/memory quotas per individual session, persistent observability and horizontal scaling are future work.
+Browser and login sessions disappear on restart; account and business records persist. Datacenter proxy IPs may be rejected by some websites. Geographic egress does not guarantee every website accepts the connection. Cloudflare Quick Tunnel is for testing and its URLs are temporary. Actual payment processing is not implemented yet. Cleanup of the browser/profile is enforced by the namespace process lifetime, including parent death. A hard crash may leave an empty private host IPC directory under `/tmp`; normal shutdown removes it. Health reports server liveness, not a completed browser launch. CPU/memory quotas per individual session, persistent observability and horizontal scaling are future work.
 
 The next deployment step is to select a Linux host, provision the existing five country routes and configure the HTTPS reverse proxy. Follow [the deployment guide](docs/deployment.md); no new feature work is required for that preparation.
 
@@ -287,7 +339,7 @@ ROUTING_VERIFY_URL='https://ipwho.is/?fields=ip,country_code,success' ./scripts/
 
 The [IPWhois response format](https://ipwhois.io/documentation) supports those fields. The backend tries the primary first and automatically uses the configured fallback for temporary provider failures. A `MISMATCH` requires correcting the assigned region endpoint locally; do not weaken verification to accept another country.
 
-`ALLOW_LOCAL_ROUTING_FALLBACK=false` and `EGRESS_VERIFY_ENABLED=true` are enforced. Authentication failures, proxy outages, exhausted verification providers, redirects and country mismatches prevent session creation. The API and UI report `webshare` mode and show the observed IP/country only after verification succeeds. Configuration examples contain placeholders; live Webshare routing requires your actual account settings and has not been verified by the automated fixtures.
+`ALLOW_LOCAL_ROUTING_FALLBACK=false` and `EGRESS_VERIFY_ENABLED=true` are enforced. Authentication failures, proxy outages, exhausted verification providers, redirects and country mismatches prevent session creation. The API and UI report `webshare` mode and show the observed IP/country only after verification succeeds. Configuration examples contain placeholders; live Webshare routing requires your actual account settings. See the current business MVP report for the independently recorded live results; deterministic fixtures do not certify live egress.
 
 `internal/routing.Provider` offers session configuration and region availability; `Router.HealthCheck` verifies egress. The same selected dialer handles verification and all browser HTTP/HTTPS connections through the existing sandbox bridge. Destination DNS is checked locally, all answers must be public, and CONNECT receives a pinned IP literal, preventing a proxy from re-resolving page hostnames. TLS to destination websites remains end-to-end with Chromium. Local DNS means region-specific DNS/CDN responses are not guaranteed.
 
@@ -297,7 +349,7 @@ Verification is a **session-start observation**, not a guarantee that a rotating
 
 The UI includes light/dark/system themes, loading/error messages, and a live expiration countdown. Session lifecycle logs contain IDs, region and cleanup reason, never tokens or visited form contents.
 
-See [the current verification report](docs/final-report.md) for actual test results and remaining blockers. The [earlier MVP report](docs/mvp-report.md) is historical.
+See [the current business MVP report](docs/business-mvp-report.md) for the final account-layer checks, live routing results and remaining limitations. [Earlier reports](docs/final-report.md) remain historical records.
 
 Start the current application using its supported script, with the configured listen address and the default four-session limit:
 
@@ -319,7 +371,24 @@ python3 scripts/check-local.py http://127.0.0.1:8081 --timeout-check
 The optional Linux integration checks use real Chromium and the existing viewer with controlled pages for reliable click/type/scroll, timeout, blocked-site recovery and cleanup checks:
 
 ```sh
-GLOBAL_BROWSER_INTEGRATION=1 BROWSER_PATH=/opt/google/chrome/chrome go test -v ./internal/worker ./internal/api -timeout 3m
+GLOBAL_BROWSER_INTEGRATION=1 BROWSER_PATH=/opt/google/chrome/chrome go test -p 1 -v ./internal/worker ./internal/api -timeout 4m
 ```
 
 These controlled-page checks do not certify Webshare routing. Adding future regions requires separate authorization, a configured country proxy and an observed matching country; this MVP keeps every other registry entry disabled.
+
+
+Repeat isolated live routing QA against the configured proxy environment, without altering production accounts or settings:
+
+```sh
+go build -o bin/server ./cmd/server
+python3 - <<'PY_QA'
+import subprocess, sys
+sys.path.insert(0, 'scripts')
+from webshare_env import environment
+subprocess.run(['go', 'run', './scripts/liveqa'],
+               env={**environment(), 'GLOBAL_BROWSER_LIVE_QA': '1'}, check=True)
+PY_QA
+python3 -m unittest discover -s scripts -p 'test_*.py'
+```
+
+Cloudflare Quick Tunnel URLs change when a tunnel restarts. Keep its current **exact** HTTPS origin in ALLOWED_ORIGINS and trust only the actual local proxy peer. Never allow `*.trycloudflare.com` or arbitrary origins. The app's cookie security and CSRF exchange work through that trusted HTTPS path. Follow [the deployment guide](docs/deployment.md#cloudflare-quick-tunnel); Quick Tunnel is a testing service, not permanent hosting.

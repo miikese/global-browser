@@ -1,0 +1,230 @@
+// Opt-in live routing QA. Uses an isolated database and temporary credentials;
+// existing accounts, business settings and saved proxy settings are untouched.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"global-browser/internal/accounts"
+	"global-browser/internal/browser"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "Live QA:", err)
+		os.Exit(1)
+	}
+}
+func run() error {
+	if os.Getenv("GLOBAL_BROWSER_LIVE_QA") != "1" {
+		return fmt.Errorf("set GLOBAL_BROWSER_LIVE_QA=1 to run configured proxies")
+	}
+	dir, err := os.MkdirTemp("", "global-browser-liveqa-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	var secret [24]byte
+	if _, err = rand.Read(secret[:]); err != nil {
+		return err
+	}
+	password := hex.EncodeToString(secret[:])
+	store, err := accounts.Open(dir, time.Hour)
+	if err != nil {
+		return err
+	}
+	owner, err := store.CreateOwner("liveqa@example.com", password)
+	store.Close()
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	addr := listener.Addr().String()
+	listener.Close()
+	base := "http://" + addr
+	log, err := os.CreateTemp("", "global-browser-liveqa-*.log")
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	cmd := exec.Command("./bin/server")
+	cmd.Stdout = log
+	cmd.Stderr = log
+	overrides := map[string]string{"ACCOUNT_DATA_DIR": dir, "LISTEN_ADDR": addr, "ALLOWED_ORIGINS": base, "BROWSER_PATH": "/opt/google/chrome/chrome", "RATE_LIMIT_PER_MINUTE": "600", "RATE_LIMIT_BURST": "100"}
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if _, ok := overrides[key]; !ok {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	for k, v := range overrides {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	defer func() { cmd.Process.Signal(os.Interrupt); cmd.Wait() }()
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, Timeout: 225 * time.Second}
+	csrf := ""
+	request := func(method, path string, input any, token string, out any) (int, error) {
+		var data []byte
+		if input != nil {
+			data, _ = json.Marshal(input)
+		}
+		req, _ := http.NewRequest(method, base+path, bytes.NewReader(data))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", base)
+		req.Header.Set("X-CSRF-Token", csrf)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		response, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer response.Body.Close()
+		if response.StatusCode >= 400 {
+			var e struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			json.NewDecoder(response.Body).Decode(&e)
+			return response.StatusCode, fmt.Errorf("HTTP %d %s", response.StatusCode, e.Error.Code)
+		}
+		if out != nil {
+			err = json.NewDecoder(response.Body).Decode(out)
+		}
+		return response.StatusCode, err
+	}
+	ready := false
+	for range 100 {
+		response, err := client.Get(base + "/api/health")
+		if err == nil {
+			response.Body.Close()
+			ready = true
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !ready {
+		return fmt.Errorf("server did not start; private log %s", log.Name())
+	}
+	var csrfData struct {
+		Token string `json:"csrf_token"`
+	}
+	if _, err = request("GET", "/api/auth/csrf", nil, "", &csrfData); err != nil {
+		return err
+	}
+	csrf = csrfData.Token
+	var login struct {
+		Token string `json:"csrf_token"`
+	}
+	if _, err = request("POST", "/api/auth/login", map[string]string{"email": owner.Email, "password": password}, "", &login); err != nil {
+		return err
+	}
+	csrf = login.Token
+	passed := true
+	for _, region := range []string{"US", "GB", "DE", "ES", "JP"} {
+		if selected := os.Getenv("LIVE_QA_REGION"); selected != "" && selected != region {
+			continue
+		}
+		if os.Getenv(region+"_PROXY_SERVER") == "" {
+			fmt.Printf("%s: NOT TESTED (unconfigured)\n", region)
+			continue
+		}
+		var session browser.Session
+		if _, err = request("POST", "/api/sessions", map[string]string{"url": "https://example.com", "region": region}, "", &session); err != nil {
+			fmt.Printf("%s: FAIL (%v)\n", region, err)
+			passed = false
+			continue
+		}
+		frameOK := false
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		wsURL := "ws" + strings.TrimPrefix(base, "http") + "/api/sessions/" + session.ID + "/ws"
+		u, _ := url.Parse(base)
+		cookies := []string{}
+		for _, c := range jar.Cookies(u) {
+			cookies = append(cookies, c.Name+"="+c.Value)
+		}
+		conn, wsResponse, wsErr := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {base}, "Cookie": {strings.Join(cookies, "; ")}}})
+		title := ""
+		wsStatus := 0
+		if wsResponse != nil {
+			wsStatus = wsResponse.StatusCode
+		}
+		if wsErr == nil {
+			conn.SetReadLimit(8 << 20)
+			wsErr = wsjson.Write(ctx, conn, map[string]string{"type": "authenticate", "token": session.AccessToken})
+			for wsErr == nil {
+				var kind websocket.MessageType
+				var data []byte
+				kind, data, wsErr = conn.Read(ctx)
+				if wsErr != nil {
+					break
+				}
+				if kind == websocket.MessageBinary {
+					if len(data) > 100 {
+						os.WriteFile("/tmp/global-browser-live-"+region+".jpg", data, 0600)
+						frameOK = true
+					}
+					break
+				}
+				var message struct {
+					Type  string        `json:"type"`
+					State browser.State `json:"state"`
+				}
+				json.Unmarshal(data, &message)
+				if message.Type == "state" {
+					title = message.State.Title
+				}
+			}
+			conn.CloseNow()
+		}
+		cancel()
+		verified := session.Mode == "webshare" && session.Routing.Status == "verified" && session.Routing.Region == region && session.Routing.IP != ""
+		if !verified || !frameOK {
+			fmt.Printf("%s: FAIL (verified=%t, rendered=%t, websocket_HTTP=%d, websocket_close=%d)\n", region, verified, frameOK, wsStatus, websocket.CloseStatus(wsErr))
+			if wsErr != nil {
+				fmt.Printf("WebSocket diagnostic: %v\n", wsErr)
+			}
+			passed = false
+		} else {
+			fmt.Printf("%s: PASS · observed country %s · IP %s · rendered %q\n", region, session.Routing.Region, session.Routing.IP, title)
+		}
+		if _, err = request("DELETE", "/api/sessions/"+session.ID, nil, session.AccessToken, nil); err != nil {
+			return err
+		}
+		fmt.Printf("%s: PASS session cleanup\n", region)
+	}
+	for _, destination := range []string{"http://127.0.0.1", "http://169.254.169.254", "file:///etc/passwd"} {
+		code, _ := request("POST", "/api/sessions", map[string]string{"url": destination, "region": "US"}, "", nil)
+		if code != 400 {
+			return fmt.Errorf("SSRF regression: HTTP %d", code)
+		}
+	}
+	fmt.Println("SSRF: PASS; live QA used an isolated database")
+	if !passed {
+		return fmt.Errorf("one or more live regions failed; no direct fallback was used")
+	}
+	return nil
+}

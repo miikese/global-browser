@@ -45,6 +45,31 @@ func accountStore(t *testing.T) (*accounts.Store, accounts.User, string) {
 	return store, owner, password
 }
 
+// Use the same token exchange as the browser and CLI clients.
+func prepareCSRF(h http.Handler, r *http.Request) {
+	if r.Method == "GET" || r.Method == "HEAD" {
+		return
+	}
+	target := "http://" + r.Host + "/api/auth/csrf"
+	if r.TLS != nil {
+		target = "https://" + r.Host + "/api/auth/csrf"
+	}
+	get := httptest.NewRequest("GET", target, nil)
+	for _, c := range r.Cookies() {
+		get.AddCookie(c)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, get)
+	var data struct {
+		Token string `json:"csrf_token"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &data)
+	for _, c := range w.Result().Cookies() {
+		r.AddCookie(c)
+	}
+	r.Header.Set("X-CSRF-Token", data.Token)
+}
+
 func authRequest(h http.Handler, method, path string, body any, cookie *http.Cookie, token string) *httptest.ResponseRecorder {
 	var encoded []byte
 	if body != nil {
@@ -60,6 +85,7 @@ func authRequest(h http.Handler, method, path string, body any, cookie *http.Coo
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
+	prepareCSRF(h, r)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
@@ -88,6 +114,11 @@ func loggedInTransport(h http.Handler, cookie *http.Cookie) http.Handler {
 		if _, err := r.Cookie(authCookie); err != nil {
 			r.AddCookie(cookie)
 		}
+		if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("X-CSRF-Token") == "" {
+			if c, err := r.Cookie(authCookie); err == nil {
+				r.Header.Set("X-CSRF-Token", csrfFor(c.Value))
+			}
+		}
 		h.ServeHTTP(w, r)
 	})
 }
@@ -101,6 +132,17 @@ func authFixture(t *testing.T, limits sessions.Options) (http.Handler, *accounts
 	}
 	service := sessions.New(registry, security.NewValidator(testResolver{}, time.Second), browser.Mock{}, limits)
 	t.Cleanup(service.Close)
+	configuration, err := store.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configuration.FreeModeEnabled = true
+	configuration.FreeAccessDays = 7
+	configuration.FreeDailySessions = 100
+	configuration.FreeConcurrentSessions = 32
+	if _, err := store.UpdateSettings(owner, configuration); err != nil {
+		t.Fatal(err)
+	}
 	h := New(registry, service, "US", Options{Accounts: store, RateLimitPerMinute: 600, RateLimitBurst: 100})
 	return h, store, service, owner, loginCookie(t, h, owner.Email, password)
 }
@@ -208,6 +250,7 @@ func TestLoginCookiesAndCrossOriginSafety(t *testing.T) {
 	r.TLS = &tls.ConnectionState{}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", "https://example.com")
+	prepareCSRF(h, r)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Code != 200 || !w.Result().Cookies()[0].Secure {

@@ -53,6 +53,14 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	defer accountStore.Close()
+	lease, err := accountStore.AcquireServerLease()
+	if err != nil {
+		return err
+	}
+	defer lease()
+	if err := accountStore.RecoverUsage(); err != nil {
+		return err
+	}
 	registry, err := regions.Load(cfg.RegionsFile)
 	if err != nil {
 		return err
@@ -88,6 +96,7 @@ func run(logger *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go accountStore.RunNotifications(ctx)
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return err
@@ -103,8 +112,8 @@ func run(logger *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 		logger.Info("shutting down")
-		accountStore.Close()
 		service.Close()
+		accountStore.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/netip"
@@ -53,16 +54,41 @@ func New(registry *regions.Registry, service *sessions.Service, defaultRegion st
 			}
 		}
 	}
+	if a.accounts != nil {
+		service.SetOnClose(func(id string) {
+			if err := a.accounts.FinishSession(id); err != nil {
+				slog.Warn("usage cleanup storage unavailable")
+			}
+		})
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", a.health)
 	mux.HandleFunc("GET /api/regions", a.listRegions)
+	mux.HandleFunc("GET /api/auth/csrf", a.csrf)
+	mux.HandleFunc("POST /api/auth/signup", a.signup)
 	mux.HandleFunc("POST /api/auth/login", a.login)
+	mux.HandleFunc("GET /api/pricing", a.pricing)
+	mux.HandleFunc("GET /api/account", a.protect(a.account, false))
+	mux.HandleFunc("GET /api/notifications", a.protect(a.notifications, false))
+	mux.HandleFunc("POST /api/notifications/read-all", a.protect(a.readNotification, false))
+	mux.HandleFunc("POST /api/notifications/{id}/read", a.protect(a.readNotification, false))
 	mux.HandleFunc("GET /api/auth/me", a.protect(a.me, false))
 	mux.HandleFunc("POST /api/auth/logout", a.protect(a.logout, false))
 	mux.HandleFunc("POST /api/sessions", a.protect(a.createSession, false))
 	mux.HandleFunc("GET /api/sessions/{id}", a.protect(a.getSession, false))
 	mux.HandleFunc("DELETE /api/sessions/{id}", a.protect(a.deleteSession, false))
 	mux.HandleFunc("GET /api/sessions/{id}/ws", a.protect(a.streamSession, false))
+	mux.HandleFunc("GET /api/admin/overview", a.protect(a.adminOverview, true))
+	mux.HandleFunc("GET /api/admin/plans", a.protect(a.adminPlans, true))
+	mux.HandleFunc("POST /api/admin/plans", a.protect(a.adminSavePlan, true))
+	mux.HandleFunc("PUT /api/admin/plans/{id}", a.protect(a.adminSavePlan, true))
+	mux.HandleFunc("GET /api/admin/settings", a.protect(a.adminSettings, true))
+	mux.HandleFunc("PUT /api/admin/settings", a.protect(a.adminSaveSettings, true))
+	mux.HandleFunc("GET /api/admin/audit", a.protect(a.adminAudit, true))
+	mux.HandleFunc("GET /api/admin/users/{id}", a.protect(a.adminAccount, true))
+	mux.HandleFunc("POST /api/admin/users/{id}/access", a.protect(a.adminAccess, true))
+	mux.HandleFunc("POST /api/admin/users/{id}/subscriptions", a.protect(a.adminActivate, true))
+	mux.HandleFunc("PATCH /api/admin/users/{id}/subscriptions/{sub}", a.protect(a.adminSubscription, true))
 	mux.HandleFunc("GET /api/admin/users", a.protect(a.adminUsers, true))
 	mux.HandleFunc("POST /api/admin/users", a.protect(a.adminCreateUser, true))
 	mux.HandleFunc("PATCH /api/admin/users/{id}", a.protect(a.adminUpdateUser, true))
@@ -145,12 +171,33 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principal(r)
-	session, err := a.sessions.CreateForUser(r.Context(), request.URL, request.Region, p.User.ID, p.User.Role == accounts.SuperAdminRole, p.Context)
+	reservation, err := a.accounts.Reserve(p.User.ID)
+	if err != nil {
+		if !accessError(w, err) {
+			accountError(w, err)
+		}
+		return
+	}
+	defer a.accounts.CancelReservation(reservation.ID)
+	entitlement := reservation.Entitlement
+	session, err := a.sessions.CreateWithPolicy(r.Context(), request.URL, request.Region, p.User.ID, entitlement.Unlimited, p.Context, sessions.Policy{Timeout: policyMinutes(entitlement.SessionMinutes), Concurrent: entitlement.ConcurrentSessions, AccessUntil: entitlement.ExpiresAt})
 	switch {
 	case err == nil:
-		if p.Context.Err() != nil || a.accounts.RecordSession(p.User.ID) != nil {
+		if p.Context.Err() != nil {
 			_ = a.sessions.DeleteOwned(session.ID, session.AccessToken, p.User.ID)
 			writeError(w, 503, "account_unavailable", "Account session ended. Log in again.")
+			return
+		}
+		if err := a.accounts.CompleteReservation(reservation, session.ID, session.CreatedAt, session.ExpiresAt); err != nil {
+			_ = a.sessions.Terminate(session.ID)
+			if !accessError(w, err) {
+				accountError(w, err)
+			}
+			return
+		}
+		if _, err := a.sessions.GetOwned(session.ID, session.AccessToken, p.User.ID); err != nil {
+			_ = a.accounts.FinishSession(session.ID)
+			writeError(w, 503, "session_unavailable", "Session ended before it could connect.")
 			return
 		}
 		writeJSON(w, http.StatusCreated, session)

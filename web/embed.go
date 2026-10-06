@@ -11,7 +11,8 @@ var assets embed.FS
 
 func Handler() http.Handler {
 	files := map[string]string{
-		"/": "index.html", "/index.html": "index.html",
+		"/": "index.html", "/index.html": "index.html", "/browser": "index.html",
+		"/signup": "pages.html", "/login": "pages.html", "/pricing": "pages.html", "/account": "pages.html", "/notifications": "pages.html", "/pages.js": "pages.js", "/shared.js": "shared.js",
 		"/styles.css": "styles.css", "/app.js": "app.js", "/country.js": "country.js", "/viewer.js": "viewer.js",
 		"/admin": "admin.html", "/admin.html": "admin.html", "/admin.js": "admin.js",
 	}
@@ -32,7 +33,7 @@ func Handler() http.Handler {
 			return
 		}
 		switch name {
-		case "index.html", "admin.html":
+		case "index.html", "admin.html", "pages.html":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		case "styles.css":
 			w.Header().Set("Content-Type", "text/css; charset=utf-8")

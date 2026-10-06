@@ -5,17 +5,14 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/mail"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -27,6 +24,7 @@ const (
 	SuperAdminRole    = "SUPER_ADMIN"
 	Enabled           = "ENABLED"
 	Disabled          = "DISABLED"
+	Suspended         = "SUSPENDED"
 	DefaultOwnerEmail = "emmanlemichel2019@gmail.com"
 )
 
@@ -48,6 +46,10 @@ type User struct {
 	LastLogin      *time.Time `json:"last_login,omitempty"`
 	TotalSessions  uint64     `json:"total_sessions"`
 	ProtectedOwner bool       `json:"protected_owner"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+	FreeStartedAt  *time.Time `json:"free_started_at,omitempty"`
+	FreeExpiresAt  *time.Time `json:"free_expires_at,omitempty"`
+	Complimentary  bool       `json:"complimentary"`
 }
 
 func (u User) IsAdmin() bool { return u.Role == AdminRole || u.Role == SuperAdminRole }
@@ -59,6 +61,7 @@ type record struct {
 }
 type database struct {
 	Users []record `json:"users"`
+	tx    *sql.Tx
 }
 type login struct {
 	userID  string
@@ -72,6 +75,7 @@ type Principal struct {
 }
 type Store struct {
 	mu      sync.Mutex
+	sql     *sql.DB
 	dir     string
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -106,7 +110,10 @@ func Open(dir string, timeout time.Duration) (*Store, error) {
 		cancel()
 		return nil, ErrStorage
 	}
-	if err = s.withDB(false, func(*database) error { return nil }); err != nil {
+	if err = s.openDatabase(); err != nil {
+		if s.sql != nil {
+			s.sql.Close()
+		}
 		cancel()
 		return nil, err
 	}
@@ -116,6 +123,9 @@ func (s *Store) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cancel()
+	if s.sql != nil {
+		s.sql.Close()
+	}
 	for key, l := range s.logins {
 		l.cancel()
 		delete(s.logins, key)
@@ -142,94 +152,6 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(data), err
 }
 
-// Each operation reloads under an OS lock, so the owner CLI and server cannot
-// overwrite one another. Atomic, mode-0600 writes contain only private data.
-func (s *Store) withDB(write bool, fn func(*database) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ctx.Err() != nil {
-		return ErrStorage
-	}
-	fd, err := syscall.Open(filepath.Join(s.dir, "accounts.lock"), syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW, 0600)
-	if err != nil {
-		return ErrStorage
-	}
-	lock := os.NewFile(uintptr(fd), "account lock")
-	defer lock.Close()
-	if err = syscall.Flock(fd, syscall.LOCK_EX); err != nil {
-		return ErrStorage
-	}
-	defer syscall.Flock(fd, syscall.LOCK_UN)
-	var db database
-	file := filepath.Join(s.dir, "accounts.json")
-	info, err := os.Lstat(file)
-	if err == nil {
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 8<<20 {
-			return ErrStorage
-		}
-		f, err := os.Open(file)
-		if err != nil {
-			return ErrStorage
-		}
-		defer f.Close()
-		decoder := json.NewDecoder(io.LimitReader(f, 8<<20))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&db) != nil || decoder.Decode(new(any)) != io.EOF {
-			return ErrStorage
-		}
-	} else if !os.IsNotExist(err) {
-		return ErrStorage
-	}
-	seenID, seenEmail := map[string]bool{}, map[string]bool{}
-	owners := 0
-	if len(db.Users) > 10000 {
-		return ErrStorage
-	}
-	for _, u := range db.Users {
-		email, e := NormalizeEmail(u.Email)
-		if e != nil || email != u.Email || u.ID == "" || seenID[u.ID] || seenEmail[email] || len(u.PasswordHash) == 0 || u.AuthVersion == 0 ||
-			(u.Role != UserRole && u.Role != AdminRole && u.Role != SuperAdminRole) || (u.Status != Enabled && u.Status != Disabled) {
-			return ErrStorage
-		}
-		if u.ProtectedOwner {
-			owners++
-			if u.Role != SuperAdminRole || u.Status != Enabled {
-				return ErrStorage
-			}
-		}
-		seenID[u.ID] = true
-		seenEmail[email] = true
-	}
-	if owners > 1 {
-		return ErrStorage
-	}
-	if err = fn(&db); err != nil {
-		return err
-	}
-	if !write {
-		return nil
-	}
-	tmp, err := os.CreateTemp(s.dir, ".accounts-*")
-	if err != nil {
-		return ErrStorage
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	defer tmp.Close()
-	if json.NewEncoder(tmp).Encode(db) != nil || tmp.Sync() != nil || tmp.Close() != nil || os.Rename(name, file) != nil {
-		return ErrStorage
-	}
-	directory, err := os.Open(s.dir)
-	if err != nil {
-		return ErrStorage
-	}
-	defer directory.Close()
-	if directory.Sync() != nil {
-		return ErrStorage
-	}
-	return nil
-}
-
 func (s *Store) CreateOwner(email, password string) (User, error) {
 	email, err := NormalizeEmail(email)
 	if err != nil {
@@ -254,6 +176,7 @@ func (s *Store) CreateOwner(email, password string) (User, error) {
 				u.Role = SuperAdminRole
 				u.Status = Enabled
 				u.ProtectedOwner = true
+				u.UpdatedAt = time.Now().UTC()
 				result = u.User
 				s.revokeUser(u.ID)
 				return nil
@@ -267,6 +190,7 @@ func (s *Store) CreateOwner(email, password string) (User, error) {
 			return ErrStorage
 		}
 		u := record{User: User{ID: id, Email: email, Role: SuperAdminRole, Status: Enabled, ProtectedOwner: true, CreatedAt: time.Now().UTC()}, PasswordHash: hash, AuthVersion: 1}
+		u.UpdatedAt = u.CreatedAt
 		db.Users = append(db.Users, u)
 		result = u.User
 		return nil
@@ -292,7 +216,7 @@ func (s *Store) Login(email, password string) (string, User, error) {
 		valid := len(password) > 0 && len(password) <= 72
 		// Unknown and disabled users receive the same response and bcrypt work.
 		compare := bcrypt.CompareHashAndPassword(hash, []byte(password))
-		if !valid || compare != nil || found == nil || found.Status != Enabled {
+		if !valid || compare != nil || found == nil || found.Status == Disabled {
 			return ErrCredentials
 		}
 		for key, l := range s.logins {
@@ -311,6 +235,7 @@ func (s *Store) Login(email, password string) (string, User, error) {
 		token = raw
 		now := time.Now().UTC()
 		found.LastLogin = &now
+		found.UpdatedAt = now
 		user = found.User
 		ctx, cancel := context.WithTimeout(s.ctx, s.timeout)
 		s.logins[sha256.Sum256([]byte(token))] = login{userID: found.ID, version: found.AuthVersion, ctx: ctx, cancel: cancel}
@@ -340,7 +265,7 @@ func (s *Store) Authenticate(token string) (Principal, error) {
 			return ErrCredentials
 		}
 		for _, u := range db.Users {
-			if u.ID == l.userID && u.Status == Enabled && u.AuthVersion == l.version {
+			if u.ID == l.userID && u.Status != Disabled && u.AuthVersion == l.version {
 				p = Principal{u.User, l.ctx}
 				return nil
 			}
@@ -425,7 +350,14 @@ func (s *Store) CreateUser(actor User, email, password, role string) (User, erro
 			return ErrStorage
 		}
 		u := record{User: User{ID: id, Email: email, Role: role, Status: Enabled, CreatedAt: time.Now().UTC()}, PasswordHash: hash, AuthVersion: 1}
+		u.UpdatedAt = u.CreatedAt
+		if err := initializeFree(db, &u.User, u.CreatedAt); err != nil {
+			return err
+		}
 		db.Users = append(db.Users, u)
+		if err := audit(db, actor.ID, "USER_CREATED", u.ID, nil, u.User); err != nil {
+			return err
+		}
 		result = u.User
 		return nil
 	})
@@ -447,6 +379,7 @@ func (s *Store) Update(actor User, id, role, status string) (User, error) {
 			if u.ProtectedOwner || u.Role == SuperAdminRole || u.ID == actor.ID || (actor.Role == AdminRole && u.Role != UserRole) {
 				return ErrForbidden
 			}
+			old := u.User
 			if role != "" {
 				if (role != UserRole && role != AdminRole) || (actor.Role == AdminRole && role != UserRole) {
 					return ErrForbidden
@@ -454,13 +387,34 @@ func (s *Store) Update(actor User, id, role, status string) (User, error) {
 				u.Role = role
 			}
 			if status != "" {
-				if status != Enabled && status != Disabled {
+				if status != Enabled && status != Disabled && status != Suspended {
 					return ErrInput
 				}
 				u.Status = status
 			}
+			u.UpdatedAt = time.Now().UTC()
 			u.AuthVersion++
 			s.revokeUser(u.ID)
+			action := "USER_UPDATED"
+			if status == Suspended {
+				action = "USER_SUSPENDED"
+			} else if status == Enabled {
+				action = "USER_RESTORED"
+			}
+			if err := audit(db, actor.ID, action, id, old, u.User); err != nil {
+				return err
+			}
+			if status == Suspended || status == Enabled {
+				typ := "ACCOUNT_SUSPENDED"
+				message := "Your account has been suspended. Contact an administrator."
+				if status == Enabled {
+					typ = "ACCOUNT_RESTORED"
+					message = "Your account has been restored."
+				}
+				if err := notify(db, id, typ, message, "account:"+id+":"+stamp(u.UpdatedAt)); err != nil {
+					return err
+				}
+			}
 			result = u.User
 			return nil
 		}

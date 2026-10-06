@@ -67,6 +67,7 @@ func TestLoginAllowedOriginsAndProxyCookies(t *testing.T) {
 			r.Header.Set("Origin", tc.origin)
 			r.Header.Set("X-Forwarded-Proto", tc.proto)
 			r.Header.Set("X-Forwarded-Host", tc.forwardedHost)
+			prepareCSRF(h, r)
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
 			if w.Code != tc.status {

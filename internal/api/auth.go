@@ -32,7 +32,11 @@ func (a *API) protect(next http.HandlerFunc, admin bool) http.HandlerFunc {
 			writeError(w, 401, "authentication_required", "Log in to continue.")
 			return
 		}
-		if admin && !p.User.IsAdmin() {
+		if r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" && !matchCSRF(r, csrfFor(cookie.Value)) {
+			writeError(w, 403, "csrf_denied", "Your form session has expired. Reload the page and try again.")
+			return
+		}
+		if admin && (!p.User.IsAdmin() || p.User.Status != accounts.Enabled) {
 			writeError(w, 403, "admin_required", "Administrator access is required.")
 			return
 		}
@@ -81,7 +85,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
-	if !a.decodeObject(w, r, &input) {
+	if !a.decodeObject(w, r, &input) || !a.authCSRF(w, r) {
 		return
 	}
 	select {
@@ -102,7 +106,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	}
 	info, _ := r.Context().Value(requestInfoKey{}).(requestInfo)
 	http.SetCookie(w, &http.Cookie{Name: authCookie, Value: token, Path: "/", HttpOnly: true, Secure: info.scheme == "https", SameSite: http.SameSiteStrictMode, MaxAge: int(a.accounts.Timeout().Seconds())})
-	writeJSON(w, 200, map[string]any{"user": user})
+	writeJSON(w, 200, map[string]any{"user": user, "csrf_token": csrfFor(token)})
 }
 func (a *API) me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"user": principal(r).User})
@@ -124,7 +128,7 @@ func accountError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, accounts.ErrForbidden):
 		writeError(w, 403, "account_forbidden", err.Error())
-	case errors.Is(err, accounts.ErrInput):
+	case errors.Is(err, accounts.ErrInput), errors.Is(err, accounts.ErrBusinessInput), errors.Is(err, accounts.ErrSignupPassword):
 		writeError(w, 400, "invalid_account", err.Error())
 	case errors.Is(err, accounts.ErrExists):
 		writeError(w, 409, "account_exists", err.Error())
@@ -149,7 +153,7 @@ func (a *API) adminUsers(w http.ResponseWriter, r *http.Request) {
 		ActiveSessions int `json:"active_sessions"`
 	}
 	result := make([]item, 0, len(users))
-	for _, user := range users {
+	for _, user := range filterUsers(users, r.URL.Query().Get("q")) {
 		result = append(result, item{user, counts[user.ID]})
 	}
 	writeJSON(w, 200, map[string]any{"users": result})
@@ -238,7 +242,7 @@ func (a *API) adminSystem(w http.ResponseWriter, r *http.Request) {
 			active++
 		}
 	}
-	writeJSON(w, 200, map[string]any{"server_health": "ok", "routing_mode": a.sessions.Mode(), "routing_health": "Each new regional session must pass live verification.", "active_sessions": active, "regions": a.sessions.Regions(), "limits": a.sessions.Limits()})
+	writeJSON(w, 200, map[string]any{"server_health": "ok", "routing_mode": a.sessions.Mode(), "routing_health": "Each new regional session must pass live verification.", "active_sessions": active, "regions": a.sessions.Regions(), "limits": a.sessions.Limits(), "proxy_health": a.sessions.RouteHealth()})
 }
 
 // Only the dashboard HTML needs a role check; scripts contain no account data.
@@ -247,6 +251,18 @@ func (a *API) static(next http.Handler) http.Handler {
 		if strings.TrimSuffix(r.URL.Path, "/") == "/admin" || r.URL.Path == "/admin.html" {
 			a.protect(next.ServeHTTP, true)(w, r)
 			return
+		}
+		if r.URL.Path == "/account" || r.URL.Path == "/notifications" {
+			if c, err := r.Cookie(authCookie); err != nil {
+				http.Redirect(w, r, "/login", http.StatusSeeOther)
+				return
+			} else if a.accounts == nil {
+				http.Redirect(w, r, "/login", http.StatusSeeOther)
+				return
+			} else if _, err = a.accounts.Authenticate(c.Value); err != nil {
+				http.Redirect(w, r, "/login", http.StatusSeeOther)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

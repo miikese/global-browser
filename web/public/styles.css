@@ -95,3 +95,54 @@ button:disabled { opacity: .5; cursor: default; }
 #admin-create-user { max-width: 28rem; margin-top: 1.5rem; }
 #account-nav { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
 #account-nav button, .site-header button { padding: .4rem .75rem; }
+
+/* Account and business pages use the existing embedded UI and theme. */
+.site-header { min-height:100px; height:auto; padding-block:20px; gap:16px; flex-wrap:wrap; }
+.site-header nav, .admin-nav { display:flex; flex-wrap:wrap; gap:14px; align-items:center; font-size:13px; }
+.site-header button { width:auto; }
+#account-email { max-width:180px; overflow-wrap:anywhere; }
+.business-main { padding-block:42px; min-height:70vh; }
+.business-main h1 { font-size:clamp(32px,5vw,50px); letter-spacing:-1.5px; }
+.business-main section > p { color:var(--muted); line-height:1.7; }
+.auth-panel { max-width:540px; margin:0 auto; padding:30px; }
+.auth-panel form { padding:20px 0 0; }
+.auth-panel input { margin-bottom:20px; }
+.auth-panel h1 { font-size:36px; }
+.access-banner { display:flex; align-items:center; justify-content:space-between; gap:18px; border:1px solid var(--line); background:var(--soft); padding:18px 22px; margin:22px 0; border-radius:10px; font-size:14px; line-height:1.6; }
+.button-link { display:inline-flex; align-items:center; justify-content:center; padding:12px 18px; border-radius:6px; background:var(--green); color:#fff; text-decoration:none; font-size:13px; font-weight:600; white-space:nowrap; }
+.account-grid, .pricing-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; margin-block:24px; }
+.pricing-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); }
+.info-panel, .price-card { padding:24px; margin-bottom:20px; }
+.info-panel h2, .price-card h2 { margin-top:0; font-size:21px; font-weight:500; }
+.account-grid dl div { grid-template-columns:minmax(120px,1fr) minmax(0,1fr); font-size:13px; }
+.price-card { display:flex; flex-direction:column; gap:8px; border:1px solid var(--line); border-radius:12px; }
+.price-card > p { margin:4px 0; line-height:1.6; }
+.price-card .price { font-size:34px; color:var(--green); letter-spacing:-1px; }
+.price-card ul { padding-left:20px; font-size:13px; line-height:2; flex:1; }
+.currency-toggle { display:flex; gap:6px; width:fit-content; margin:26px 0; padding:5px; background:var(--soft); border-radius:9px; }
+.currency-toggle button { width:auto; padding:12px 24px; background:transparent; color:var(--ink); }
+.currency-toggle button[aria-pressed=true] { background:var(--green); color:#fff; }
+.toolbar { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+.toolbar button, .notification button, .subscription-row button { width:auto; padding:10px 16px; }
+.notification { padding:22px; margin-bottom:16px; }
+.notification.unread { border-left:4px solid var(--green); }
+.notification h2 { margin:0; font-size:17px; }
+.notification p { line-height:1.6; font-size:14px; }
+.subscription-row { padding-block:12px; border-bottom:1px solid var(--line); }
+.subscription-row button { display:inline-flex; margin:4px; }
+.admin-nav { margin-block:24px; padding:15px; background:var(--soft); border-radius:8px; }
+.metrics-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; }
+.metric { background:var(--soft); padding:18px; border-radius:8px; display:grid; gap:8px; text-transform:capitalize; font-size:12px; }
+.metric strong { font-size:30px; font-weight:500; }
+.form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; }
+.admin-main form { padding:20px 0; }
+.admin-main label { margin-top:14px; }
+.admin-main input, .admin-main select { margin-bottom:8px; }
+.check { display:flex; gap:10px; align-items:center; line-height:1.6; }
+.check input { width:18px; height:18px; flex-shrink:0; margin:0; }
+textarea { width:100%; font:inherit; padding:12px; border:1px solid var(--line); border-radius:6px; background:var(--field); color:var(--ink); }
+#admin-status, #page-status, #signup-status, #login-status { overflow-wrap:anywhere; line-height:1.7; }
+#admin-status { position:sticky; top:0; z-index:2; background:var(--paper); padding:10px; border-radius:6px; }
+.admin-main pre { max-width:420px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; }
+.admin-main td button { width:auto; white-space:nowrap; }
+@media(max-width:700px) { .account-grid, .form-grid { grid-template-columns:1fr; } .access-banner { flex-direction:column; align-items:flex-start; } .site-header nav { gap:10px; } .site-header .brand { flex-basis:100%; } .admin-main { margin:16px; padding:0; } .admin-main .panel { padding:18px; } .auth-panel { padding:22px; } }

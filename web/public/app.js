@@ -1,5 +1,6 @@
 import { suggestRegion } from "/country.js";
 import { Viewer } from "/viewer.js";
+import { request as requestJSON, header, banner } from "/shared.js";
 
 const form = document.querySelector("#session-form");
 const fields = document.querySelector("#session-fields");
@@ -13,6 +14,7 @@ let currentUser = null;
 const loginForm = document.querySelector('#login-form');
 function showUser(user) {
   currentUser = user;
+  header(user);
   loginForm.hidden = Boolean(user);
   form.hidden = !user;
   document.querySelector('#account-nav').hidden = !user;
@@ -32,27 +34,6 @@ function setStatus(badge, title, message, isError = false) {
   panel.classList.toggle("has-error", isError);
 }
 
-async function requestJSON(path, options = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 220000);
-  try {
-    const response = await fetch(path, { ...options, signal: controller.signal });
-    const data = response.status === 204 ? null : await response.json();
-    if (!response.ok) {
-      const error = new Error(data.error?.message ?? "The request could not be completed.");
-      error.status = response.status;
-      throw error;
-    }
-    return data;
-  } catch (error) {
-    if (error.name === "AbortError") throw new Error("The server took too long to respond. Please try again.");
-    if (error instanceof TypeError || error instanceof SyntaxError) throw new Error("Could not reach the server. Check that it is running and try again.");
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function initialize() {
   try {
     const data = await requestJSON("/api/regions");
@@ -60,6 +41,7 @@ async function initialize() {
     const routingMessage = data.mode === 'webshare' ? 'Webshare routing — selected region must pass outbound verification.' : data.mode === 'provider' ? 'Provider routing — selected region must pass outbound verification.' : 'Local routing mode — selected region does not change the external IP.';
     document.querySelector('.phase-note p').textContent = routingMessage;
     document.querySelector('.session-footer').textContent = routingMessage;
+    document.querySelector('.viewer-note').textContent = routingMessage + ' Click the display to type; Escape returns keyboard focus.';
     const available = regions.filter((region) => region.enabled);
     if (available.length === 0) throw new Error("No regions are enabled. Check the server configuration.");
     regionSelect.replaceChildren();
@@ -79,6 +61,8 @@ async function initialize() {
     try {
       const account = await requestJSON('/api/auth/me');
       showUser(account.user);
+      const detail = await requestJSON("/api/account");
+      header(account.user, detail.unread_count); banner(detail);
       await viewer.restore();
       fields.disabled = Boolean(viewer.session);
     } catch (error) {
@@ -121,6 +105,7 @@ form.addEventListener("submit", async (event) => {
     details.hidden = false;
     setStatus("Ready", "Your browser is ready", session.message);
     viewer.start(session);
+    const account = await requestJSON("/api/account"); header(currentUser, account.unread_count); banner(account);
   } catch (error) {
     setStatus("Unable to create", "Let’s check that destination", error.message, true);
   } finally {

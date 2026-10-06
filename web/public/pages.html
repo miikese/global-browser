@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Global Browser · Account</title><link rel="stylesheet" href="/styles.css"><script type="module" src="/pages.js"></script></head>
+<body>
+<header class="site-header">
+ <a class="brand" href="/">◎ global<span class="brand-light">browser</span></a>
+ <nav id="public-nav" aria-label="Public"><a href="/">Home</a><a href="/pricing">Pricing</a><a href="/signup">Sign Up</a><a href="/login">Login</a></nav>
+ <nav id="account-nav" hidden aria-label="Account"><a href="/browser">Browser</a><a href="/account">My Account</a><a href="/notifications">Notifications <span id="unread-count" class="status-badge" hidden></span></a><a href="/pricing">Pricing</a><a id="admin-link" href="/admin" hidden>Dashboard</a><span id="account-email" class="subtle"></span><button id="logout-button" type="button">Logout</button></nav>
+</header>
+<main class="business-main">
+ <div id="access-banner" class="access-banner" role="status" hidden></div>
+ <p id="page-status" role="status" aria-live="polite"></p>
+ <section id="signup-page" class="auth-panel panel" hidden>
+  <p class="eyebrow">YOUR NEXT PERSPECTIVE</p><h1>Create an account</h1><p>Start exploring with your own Global Browser account.</p>
+  <form id="signup-form"><label for="signup-email">Email</label><input id="signup-email" type="email" autocomplete="email" required maxlength="254">
+   <label for="signup-password">Password</label><input id="signup-password" type="password" autocomplete="new-password" required minlength="12" maxlength="72" aria-describedby="password-help"><p id="password-help" class="field-help">Use 12–72 UTF-8 bytes. A long, unique password is best.</p>
+   <label for="signup-confirm">Confirm password</label><input id="signup-confirm" type="password" autocomplete="new-password" required maxlength="72"><button type="submit">Create account</button><p id="signup-status" role="status" aria-live="polite"></p>
+  </form><p>Already registered? <a href="/login">Log in</a>.</p>
+ </section>
+ <section id="login-page" class="auth-panel panel" hidden>
+  <p class="eyebrow">WELCOME BACK</p><h1>Log in</h1><p>Your account and notifications remain available when access expires.</p>
+  <form id="login-form"><label for="login-email">Email</label><input id="login-email" type="email" autocomplete="username" required maxlength="254"><label for="login-password">Password</label><input id="login-password" type="password" autocomplete="current-password" required maxlength="72"><button id="login-button" type="submit">Login</button><p id="login-status" role="status" aria-live="polite"></p></form><p>New here? <a href="/signup">Create an account</a>.</p>
+ </section>
+ <section id="pricing-page" hidden><p class="eyebrow">A PLAN FOR YOUR PERSPECTIVE</p><h1>Simple, flexible access.</h1><p>Choose your currency. Each plan has clear browser limits and manual renewal.</p>
+  <div class="currency-toggle" role="group" aria-label="Pricing currency"><button id="currency-ngn" type="button" aria-pressed="true">₦ NGN</button><button id="currency-usd" type="button" aria-pressed="false">$ USD</button></div>
+  <div id="pricing-plans" class="pricing-grid"></div><p class="field-help">Online payments are not available yet. Contact your administrator to activate or renew a plan. No automatic charges.</p>
+ </section>
+ <section id="account-page" hidden><p class="eyebrow">YOUR GLOBAL BROWSER</p><h1>My Account</h1><p>Access, allowances, and important dates in one place.</p><div class="account-grid"><section class="panel info-panel"><h2>Account details</h2><dl id="account-details"></dl></section><section class="panel info-panel"><h2>Browser allowance</h2><dl id="account-allowance"></dl><a class="button-link" href="/browser">Open Browser</a></section></div><section class="panel info-panel"><h2>Subscriptions</h2><div id="account-subscriptions"></div></section><section class="panel info-panel"><h2>Recent notifications</h2><div id="account-notifications"></div><a href="/notifications">View all notifications</a></section></section>
+ <section id="notifications-page" hidden><p class="eyebrow">STAY INFORMED</p><h1>Notifications</h1><div class="toolbar"><p id="notification-summary"></p><button id="mark-all-read" type="button">Mark all as read</button></div><div id="notification-list" class="notification-list"></div></section>
+</main><footer class="site-footer"><span>Global Browser</span><a href="/pricing">View plans</a></footer>
+</body></html>

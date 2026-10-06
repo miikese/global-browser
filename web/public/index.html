@@ -4,23 +4,24 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="description" content="A local foundation for a global remote browser platform.">
-  <title>Global Browser · Local workspace</title>
+  <meta name="description" content="Isolated remote browsing with verified regional routing.">
+  <title>Global Browser · Browser</title>
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header class="site-header">
     <a class="brand" href="/" aria-label="Global Browser home"><span class="brand-icon" aria-hidden="true">◎</span> global<span class="brand-light">browser</span></a>
-    <label for="theme">Theme<select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><span class="environment"><span class="dot"></span> Local workspace</span>
-    <nav id="account-nav" hidden aria-label="Account"><span id="account-email"></span> <a id="admin-link" href="/admin" hidden>Admin</a> <button id="logout-button" type="button">Logout</button></nav>
+    <label for="theme">Theme<select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><nav id="public-nav" aria-label="Public"><a href="/">Home</a><a href="/pricing">Pricing</a><a href="/signup">Sign Up</a><a href="/login">Login</a></nav>
+    <nav id="account-nav" hidden aria-label="Account"><a href="/browser">Browser</a><a href="/account">My Account</a><a href="/notifications">Notifications <span id="unread-count" class="status-badge" hidden></span></a><a href="/pricing">Pricing</a><span id="account-email" class="subtle"></span> <a id="admin-link" href="/admin" hidden>Admin</a> <button id="logout-button" type="button">Logout</button></nav>
   </header>
   <main>
+    <div id="access-banner" class="access-banner" role="status" hidden></div>
     <section class="intro" aria-labelledby="page-title">
       <p class="eyebrow">A DIFFERENT POINT OF VIEW</p>
       <h1 id="page-title">The web, from<br><span>somewhere else.</span></h1>
-      <p class="intro-copy">Choose a destination. Start a session. Build toward a browser that lets you see the web across borders.</p>
-      <div class="phase-note"><span class="phase-badge">MVP</span><p>Local routing mode — selected region does not change the external IP.</p></div>
+      <p class="intro-copy">Choose a destination. Start a session. Explore public websites through an isolated remote browser.</p>
+      <div class="phase-note"><span class="phase-badge">MVP</span><p>Loading routing status…</p></div>
     </section>
 
     <section class="workspace" aria-label="Browser workspace">
@@ -33,7 +34,7 @@
           <label for="login-password">Password</label>
           <input id="login-password" type="password" required maxlength="72" autocomplete="current-password">
           <button id="login-button" type="submit">Login</button>
-          <p id="login-status" role="status" aria-live="polite">Log in to open your browser sessions.</p>
+          <p id="login-status" role="status" aria-live="polite">Log in to open your browser sessions.</p><p>New here? <a href="/signup">Create an account</a> · <a href="/pricing">View pricing</a></p>
         </form>
         <form id="session-form" hidden>
           <fieldset id="session-fields" disabled>
@@ -68,7 +69,7 @@
             <div><dt>Created</dt><dd id="detail-created"></dd></div>
           </dl>
         </div>
-        <div class="session-footer"><span class="dot"></span> Local routing mode — selected region does not change the external IP.</div>
+        <div class="session-footer"><span class="dot"></span> Loading routing status…</div>
       </div>
     </section>
 
@@ -86,7 +87,7 @@
       </form>
       <div class="screen-wrap"><canvas id="browser-screen" width="1280" height="800" tabindex="0" aria-label="Remote browser display. Click to interact; press Escape to release keyboard focus."></canvas></div>
       <div class="browser-footer"><p id="browser-status" role="status" aria-live="polite">Connecting…</p><span id="browser-expires" class="subtle"></span><button id="end-session" type="button">End session</button></div>
-      <p class="viewer-note">Local routing mode — selected region does not change the external IP. Click the display to type; Escape returns keyboard focus.</p>
+      <p class="viewer-note">Loading routing status… Click the display to type; Escape returns keyboard focus.</p>
     </section>
 
     <section class="principles" aria-label="Platform principles">

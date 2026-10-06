@@ -58,3 +58,9 @@ browser-profiles/
 profiles/
 .cache/
 chromium-data/
+
+# SQLite transient files and retained account migration backup
+*.sqlite-*
+*.db-*
+accounts.legacy.json
+server.lock

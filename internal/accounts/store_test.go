@@ -41,7 +41,7 @@ func TestOwnerPersistenceAndPrivateStorage(t *testing.T) {
 	if err != nil || owner.Email != DefaultOwnerEmail || owner.Role != SuperAdminRole || !owner.ProtectedOwner || owner.Status != Enabled {
 		t.Fatal("owner not configured correctly", err)
 	}
-	path := filepath.Join(s.dir, "accounts.json")
+	path := filepath.Join(s.dir, "global-browser.sqlite")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -55,8 +55,8 @@ func TestOwnerPersistenceAndPrivateStorage(t *testing.T) {
 			t.Fatal("storage permissions are not private")
 		}
 	}
-	var db database
-	if json.Unmarshal(data, &db) != nil || bcrypt.CompareHashAndPassword(db.Users[0].PasswordHash, []byte(password)) != nil {
+	var hash []byte
+	if s.sql.QueryRow("SELECT password_hash FROM users WHERE id=?", owner.ID).Scan(&hash) != nil || bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil {
 		t.Fatal("password not hashed correctly")
 	}
 	token, _, err := s.Login(strings.ToUpper(DefaultOwnerEmail), password)
@@ -270,21 +270,28 @@ func TestStorageFailsClosed(t *testing.T) {
 			t.Fatal("invalid password length accepted")
 		}
 	}
-	path := filepath.Join(s.dir, "accounts.json")
-	if err := os.WriteFile(path, []byte(`{"users":[]} {}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := s.Login(DefaultOwnerEmail, testPassword(t)); !errors.Is(err, ErrStorage) {
-		t.Fatal("corrupt database accepted")
-	}
-	if err := os.WriteFile(path, []byte(`{"users":[]}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	path := filepath.Join(s.dir, "global-browser.sqlite")
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Login(DefaultOwnerEmail, testPassword(t)); !errors.Is(err, ErrStorage) {
 		t.Fatal("public database accepted")
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct {
+		contents string
+		mode     os.FileMode
+	}{{`{"users":[]} {}`, 0600}, {`{"users":[]}`, 0644}} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "accounts.json"), []byte(fixture.contents), fixture.mode); err != nil {
+			t.Fatal(err)
+		}
+		if other, err := Open(dir, time.Minute); err == nil {
+			other.Close()
+			t.Fatal("corrupt or public legacy database imported")
+		}
 	}
 	link := filepath.Join(t.TempDir(), "linked-data")
 	if err := os.Symlink(s.dir, link); err != nil {

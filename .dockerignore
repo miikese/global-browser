@@ -54,3 +54,8 @@ browser-profiles
 profiles
 .cache
 chromium-data
+
+*.sqlite-*
+*.db-*
+accounts.legacy.json
+server.lock

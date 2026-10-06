@@ -94,15 +94,22 @@ func rateLimited(next http.Handler, perMinute, burst int) http.Handler {
 	var mu sync.Mutex
 	clients := make(map[string]bucket)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		limited := r.Method == "POST" && (r.URL.Path == "/api/sessions" || r.URL.Path == "/api/auth/login") || strings.HasPrefix(r.URL.Path, "/api/sessions/") || strings.HasPrefix(r.URL.Path, "/api/admin/")
+		limited := r.Method == "POST" && (r.URL.Path == "/api/sessions" || r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/auth/signup") || strings.HasPrefix(r.URL.Path, "/api/sessions/") || strings.HasPrefix(r.URL.Path, "/api/admin/")
 		if !limited {
 			next.ServeHTTP(w, r)
 			return
 		}
 		info, _ := r.Context().Value(requestInfoKey{}).(requestInfo)
+		key := info.clientIP
+		requestBurst, requestRate := burst, perMinute
+		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/admin/") {
+			key += "|admin-read"
+			requestBurst *= 4
+			requestRate *= 4
+		}
 		now := time.Now()
 		mu.Lock()
-		b, exists := clients[info.clientIP]
+		b, exists := clients[key]
 		if !exists && len(clients) >= 4096 {
 			for ip, old := range clients {
 				if now.Sub(old.updated) > 10*time.Minute {
@@ -113,16 +120,16 @@ func rateLimited(next http.Handler, perMinute, burst int) http.Handler {
 		allowed := exists || len(clients) < 4096
 		if allowed {
 			if !exists {
-				b.tokens = float64(burst)
+				b.tokens = float64(requestBurst)
 			} else {
-				b.tokens = min(float64(burst), b.tokens+now.Sub(b.updated).Minutes()*float64(perMinute))
+				b.tokens = min(float64(requestBurst), b.tokens+now.Sub(b.updated).Minutes()*float64(requestRate))
 			}
 			b.updated = now
 			allowed = b.tokens >= 1
 			if allowed {
 				b.tokens--
 			}
-			clients[info.clientIP] = b
+			clients[key] = b
 		}
 		mu.Unlock()
 		if !allowed {
