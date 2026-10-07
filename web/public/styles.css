@@ -146,3 +146,48 @@ textarea { width:100%; font:inherit; padding:12px; border:1px solid var(--line);
 .admin-main pre { max-width:420px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; }
 .admin-main td button { width:auto; white-space:nowrap; }
 @media(max-width:700px) { .account-grid, .form-grid { grid-template-columns:1fr; } .access-banner { flex-direction:column; align-items:flex-start; } .site-header nav { gap:10px; } .site-header .brand { flex-basis:100%; } .admin-main { margin:16px; padding:0; } .admin-main .panel { padding:18px; } .auth-panel { padding:22px; } }
+
+/* Keep the browsing space wide; account and administration pages retain their layout. */
+.browser-page .site-header, .browser-page main, .browser-page .site-footer { max-width:1800px; width:calc(100% - 64px); margin-inline:auto; }
+.browser-page .intro { padding-block:42px 32px; }
+.browser-workspace { display:contents; }
+.browser-heading { flex-wrap:wrap; }
+#browser-fullscreen { width:auto; padding:9px 12px; background:var(--soft); color:var(--ink); border:1px solid var(--line); font-size:11px; }
+#browser-controls button:not([type="submit"]) { background:var(--panel); color:var(--ink); border:1px solid var(--line); }
+.browser-view { min-width:0; box-shadow:0 10px 36px rgb(27 48 43 / 6%); }
+.screen-wrap { background:#202925; }
+.browser-active .browser-workspace { display:grid; grid-template-columns:270px minmax(0, 1fr); align-items:start; gap:24px; }
+.browser-active .workspace { grid-template-columns:minmax(0, 1fr); gap:16px; }
+.browser-active .browser-view { margin-top:0; }
+.browser-active .intro { padding-block:24px; }
+.browser-active .intro h1 { font-size:30px; letter-spacing:-1px; }
+.browser-active .intro h1 br, .browser-active .intro-copy, .browser-active .eyebrow, .browser-active .phase-note, .browser-active .principles { display:none; }
+.browser-active .intro h1 span { margin-left:.2em; }
+.browser-active .workspace .panel-heading { padding:18px; gap:8px; }
+.browser-active .workspace .small-label, .browser-active .orbit { display:none; }
+.browser-active .workspace form { padding:20px 18px 0; }
+.browser-active .workspace .privacy-note { margin-inline:18px; text-align:left; }
+.browser-active .session-content { padding:18px; text-align:left; }
+.browser-active #session-status h3 { font-size:14px; }
+.browser-active #session-status p { margin:0; }
+.browser-active #session-details { margin-top:16px; }
+.browser-active #session-details div { grid-template-columns:75px minmax(0, 1fr); gap:10px; }
+.browser-active .session-footer { justify-content:flex-start; padding:14px 18px; line-height:1.6; }
+.browser-active .screen-wrap { min-height:56svh; display:grid; align-items:center; }
+.browser-view:fullscreen { display:flex; flex-direction:column; width:100%; height:100%; margin:0; border:0; border-radius:0; background:var(--panel); }
+.browser-view:fullscreen .browser-heading, .browser-view:fullscreen #navigation-form, .browser-view:fullscreen .browser-footer, .browser-view:fullscreen .viewer-note { flex-shrink:0; }
+.browser-view:fullscreen .screen-wrap { flex:1; min-height:0; overflow:auto; display:grid; place-items:center; }
+.browser-view:fullscreen #browser-screen { width:min(100%, calc((100svh - 220px) * 1.6)); height:auto; }
+@media(max-width:980px) {
+  .browser-active .browser-workspace { display:flex; flex-direction:column; gap:20px; }
+  .browser-active .browser-view { order:-1; width:100%; }
+  .browser-active .workspace { width:100%; grid-template-columns:1fr 1fr; }
+  .browser-active .screen-wrap { min-height:0; }
+}
+@media(max-width:700px) {
+  .browser-page .site-header, .browser-page main, .browser-page .site-footer { width:calc(100% - 32px); }
+  .browser-active .workspace { grid-template-columns:1fr; }
+  .browser-active .intro h1 { font-size:24px; }
+  .browser-heading h2 { flex-basis:100%; }
+  #browser-region { flex:1; }
+}

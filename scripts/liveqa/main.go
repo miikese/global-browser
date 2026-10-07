@@ -168,6 +168,8 @@ func run() error {
 		}
 		conn, wsResponse, wsErr := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {base}, "Cookie": {strings.Join(cookies, "; ")}}})
 		title := ""
+		pageError := ""
+		recovered := false
 		wsStatus := 0
 		if wsResponse != nil {
 			wsStatus = wsResponse.StatusCode
@@ -176,40 +178,53 @@ func run() error {
 			conn.SetReadLimit(8 << 20)
 			wsErr = wsjson.Write(ctx, conn, map[string]string{"type": "authenticate", "token": session.AccessToken})
 			for wsErr == nil {
-				var kind websocket.MessageType
+				var state browser.State
 				var data []byte
-				kind, data, wsErr = conn.Read(ctx)
+				state, data, wsErr = readFrame(ctx, conn)
 				if wsErr != nil {
 					break
 				}
-				if kind == websocket.MessageBinary {
-					if len(data) > 100 {
-						os.WriteFile("/tmp/global-browser-live-"+region+".jpg", data, 0600)
-						frameOK = true
-					}
+				title, pageError = state.Title, state.ErrorCode
+				if len(data) > 100 {
+					os.WriteFile("/tmp/global-browser-live-"+region+".jpg", data, 0600)
+					frameOK = true
+				}
+				if pageError != "" || title == "Example Domain" && !state.Loading {
 					break
 				}
-				var message struct {
-					Type  string        `json:"type"`
-					State browser.State `json:"state"`
+			}
+			if wsErr == nil && pageError != "" {
+				// A destination failure must leave this same browser navigable.
+				recoveryCtx, stopRecovery := context.WithTimeout(context.Background(), 40*time.Second)
+				err := wsjson.Write(recoveryCtx, conn, map[string]string{"type": "navigate", "url": "https://example.org"})
+				for err == nil {
+					state, data, readErr := readFrame(recoveryCtx, conn)
+					if readErr != nil {
+						break
+					}
+					if state.URL == "https://example.org/" && state.Title == "Example Domain" && state.ErrorCode == "" && !state.Loading && len(data) > 100 {
+						recovered = true
+						break
+					}
 				}
-				json.Unmarshal(data, &message)
-				if message.Type == "state" {
-					title = message.State.Title
-				}
+				stopRecovery()
 			}
 			conn.CloseNow()
 		}
 		cancel()
 		verified := session.Mode == "webshare" && session.Routing.Status == "verified" && session.Routing.Region == region && session.Routing.IP != ""
-		if !verified || !frameOK {
-			fmt.Printf("%s: FAIL (verified=%t, rendered=%t, websocket_HTTP=%d, websocket_close=%d)\n", region, verified, frameOK, wsStatus, websocket.CloseStatus(wsErr))
+		pageLoaded := title == "Example Domain" && pageError == ""
+		if !verified || !frameOK || !pageLoaded {
+			fmt.Printf("%s: FAIL (verified=%t, rendered=%t, page_loaded=%t, page_error=%q, websocket_HTTP=%d, websocket_close=%d)\n", region, verified, frameOK, pageLoaded, pageError, wsStatus, websocket.CloseStatus(wsErr))
 			if wsErr != nil {
 				fmt.Printf("WebSocket diagnostic: %v\n", wsErr)
 			}
 			passed = false
 		} else {
 			fmt.Printf("%s: PASS · observed country %s · IP %s · rendered %q\n", region, session.Routing.Region, session.Routing.IP, title)
+		}
+		if pageError != "" {
+			fmt.Printf("%s: failed-site recovery in the same session: %t\n", region, recovered)
 		}
 		if _, err = request("DELETE", "/api/sessions/"+session.ID, nil, session.AccessToken, nil); err != nil {
 			return err
@@ -227,4 +242,26 @@ func run() error {
 		return fmt.Errorf("one or more live regions failed; no direct fallback was used")
 	}
 	return nil
+}
+
+// Acknowledge every image so loading pages can deliver their next frame.
+func readFrame(ctx context.Context, conn *websocket.Conn) (browser.State, []byte, error) {
+	var state browser.State
+	for {
+		kind, data, err := conn.Read(ctx)
+		if err != nil {
+			return state, nil, err
+		}
+		if kind == websocket.MessageBinary {
+			err = wsjson.Write(ctx, conn, map[string]string{"type": "ack"})
+			return state, data, err
+		}
+		var message struct {
+			Type  string        `json:"type"`
+			State browser.State `json:"state"`
+		}
+		if json.Unmarshal(data, &message) == nil && message.Type == "state" {
+			state = message.State
+		}
+	}
 }

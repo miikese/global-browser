@@ -10,6 +10,7 @@ export class Viewer {
     this.status = document.querySelector('#browser-status');
     this.fields = document.querySelector('#browser-controls');
     this.endButton = document.querySelector('#end-session');
+    this.fullscreenButton = document.querySelector('#browser-fullscreen');
     this.bind();
   }
   persist() {
@@ -32,6 +33,7 @@ export class Viewer {
     this.stopped = false;
     this.retries = 0;
     this.root.hidden = false;
+    document.body.classList.add('browser-active');
     this.canvas.width = session.width;
     this.canvas.height = session.height;
     this.address.value = session.url;
@@ -124,6 +126,8 @@ export class Viewer {
     clearInterval(this.countdownTimer);
     clearTimeout(this.expiryTimer);
     this.socket?.close();
+    document.body.classList.remove('browser-active');
+    if (document.fullscreenElement === this.root) document.exitFullscreen().catch(() => {});
     this.fields.disabled = true;
     this.session = null;
     this.persist();
@@ -140,6 +144,19 @@ export class Viewer {
     finally { this.endButton.disabled = false; }
   }
   bind() {
+    this.fullscreenButton.hidden = !document.fullscreenEnabled || !this.root.requestFullscreen;
+    this.fullscreenButton.addEventListener('click', async () => {
+      try {
+        if (document.fullscreenElement === this.root) await document.exitFullscreen();
+        else await this.root.requestFullscreen();
+      } catch { this.setStatus('Fullscreen is unavailable. You can continue browsing here.', true); }
+    });
+    document.addEventListener('fullscreenchange', () => {
+      const expanded = document.fullscreenElement === this.root;
+      this.fullscreenButton.textContent = expanded ? 'Exit fullscreen' : 'Fullscreen';
+      this.fullscreenButton.setAttribute('aria-label', expanded ? 'Exit fullscreen' : 'Enter fullscreen');
+      this.fullscreenButton.setAttribute('aria-pressed', String(expanded));
+    });
     this.endButton.addEventListener('click', () => this.end());
     document.querySelector('#navigation-form').addEventListener('submit', (event) => {
       event.preventDefault();

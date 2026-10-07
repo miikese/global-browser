@@ -102,6 +102,8 @@ Run from the project root or set `REGIONS_FILE` to an absolute path. The fronten
 
 A desktop pointer/keyboard provides the most complete experience. The viewer scales on small screens, but mobile text input and assistive-technology access to remote page content are limited by the pixel-based display.
 
+Active desktop sessions use a wide browser display with region and verified routing details in a compact sidebar. Use **Fullscreen** to expand the display; **Exit fullscreen** returns to the workspace. Both views preserve the remote page's proportions and pointer coordinates. On smaller screens, the browser appears above the settings. Reloading the app restores the session and its routing details; ending a session exits fullscreen automatically.
+
 ## Configuration
 
 Go does not automatically load `.env`. Export settings or prefix the command. `.env.example` documents them; Docker Compose reads `.env` for substitution.

@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/app.js"></script>
 </head>
-<body>
+<body class="browser-page">
   <header class="site-header">
     <a class="brand" href="/" aria-label="Global Browser home"><span class="brand-icon" aria-hidden="true">◎</span> global<span class="brand-light">browser</span></a>
     <label for="theme">Theme<select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><nav id="public-nav" aria-label="Public"><a href="/">Home</a><a href="/pricing">Pricing</a><a href="/signup">Sign Up</a><a href="/login">Login</a></nav>
@@ -24,9 +24,10 @@
       <div class="phase-note"><span class="phase-badge">MVP</span><p>Loading routing status…</p></div>
     </section>
 
-    <section class="workspace" aria-label="Browser workspace">
+    <div class="browser-workspace">
+    <section class="workspace" aria-label="Region and session settings">
       <div class="panel launch-panel">
-        <div class="panel-heading"><span class="step-number">01</span><h2>Set your destination</h2><span class="small-label">LOCAL CHROMIUM</span></div>
+        <div class="panel-heading"><span class="step-number">01</span><h2>Set your destination</h2><span class="small-label">ISOLATED BROWSER</span></div>
         <form id="login-form">
           <h3>Log in</h3>
           <label for="login-email">Email</label>
@@ -74,7 +75,7 @@
     </section>
 
     <section id="browser-view" class="panel browser-view" hidden aria-label="Remote browser session">
-      <div class="browser-heading"><h2 id="browser-title">Your browser</h2><span id="browser-region" class="subtle"></span></div>
+      <div class="browser-heading"><h2 id="browser-title">Your browser</h2><span id="browser-region" class="subtle"></span><button id="browser-fullscreen" type="button" aria-label="Enter fullscreen" aria-pressed="false" hidden>Fullscreen</button></div>
       <form id="navigation-form">
         <fieldset id="browser-controls" disabled>
           <button id="browser-back" type="button" aria-label="Back" title="Back">←</button>
@@ -89,6 +90,7 @@
       <div class="browser-footer"><p id="browser-status" role="status" aria-live="polite">Connecting…</p><span id="browser-expires" class="subtle"></span><button id="end-session" type="button">End session</button></div>
       <p class="viewer-note">Loading routing status… Click the display to type; Escape returns keyboard focus.</p>
     </section>
+    </div>
 
     <section class="principles" aria-label="Platform principles">
       <article><span class="principle-index">01 / DESTINATIONS</span><h3>One platform. Many regions.</h3><p>Regions are defined in configuration, ready to grow with your infrastructure.</p></article>

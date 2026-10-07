@@ -23,9 +23,25 @@ function showUser(user) {
   fields.disabled = !user || Boolean(viewer.session);
 }
 const viewer = new Viewer(requestJSON, (message) => {
-  fields.disabled = false;
+  fields.disabled = !currentUser;
+  details.hidden = true;
   setStatus("Closed", "Your session has ended", message);
 });
+
+function showSession(session) {
+  document.querySelector("#url").value = session.url;
+  regionSelect.value = session.region;
+  document.querySelector("#detail-url").textContent = session.url;
+  const region = regions.find((entry) => entry.code === session.region);
+  document.querySelector("#detail-region").textContent = `${region?.name ?? session.region} · ${session.mode} routing`;
+  document.querySelector("#detail-ip").textContent = session.routing?.observed_ip || 'Unverified';
+  document.querySelector("#detail-country").textContent = session.routing?.observed_region || 'Unverified';
+  document.querySelector("#detail-verification").textContent = session.routing?.status === 'verified' ? 'VERIFIED' : 'Local routing';
+  document.querySelector("#detail-id").textContent = session.id;
+  document.querySelector("#detail-created").textContent = new Date(session.created_at).toLocaleString();
+  details.hidden = false;
+  setStatus("Ready", "Your browser is ready", session.message);
+}
 
 function setStatus(badge, title, message, isError = false) {
   document.querySelector("#status-badge").textContent = badge;
@@ -64,6 +80,7 @@ async function initialize() {
       const detail = await requestJSON("/api/account");
       header(account.user, detail.unread_count); banner(detail);
       await viewer.restore();
+      if (viewer.session) showSession(viewer.session);
       fields.disabled = Boolean(viewer.session);
     } catch (error) {
       showUser(null);
@@ -94,16 +111,7 @@ form.addEventListener("submit", async (event) => {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
     });
     // Destination content is streamed as pixels; it never runs inside this page.
-    document.querySelector("#detail-url").textContent = session.url;
-    const region = regions.find((entry) => entry.code === session.region);
-    document.querySelector("#detail-region").textContent = `${region?.name ?? session.region} · ${session.mode} routing`;
-    document.querySelector("#detail-ip").textContent = session.routing?.observed_ip || 'Unverified';
-    document.querySelector("#detail-country").textContent = session.routing?.observed_region || 'Unverified';
-    document.querySelector("#detail-verification").textContent = session.routing?.status === 'verified' ? 'VERIFIED' : 'Local routing';
-    document.querySelector("#detail-id").textContent = session.id;
-    document.querySelector("#detail-created").textContent = new Date(session.created_at).toLocaleString();
-    details.hidden = false;
-    setStatus("Ready", "Your browser is ready", session.message);
+    showSession(session);
     viewer.start(session);
     const account = await requestJSON("/api/account"); header(currentUser, account.unread_count); banner(account);
   } catch (error) {

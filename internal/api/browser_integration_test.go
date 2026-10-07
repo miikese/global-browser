@@ -133,7 +133,13 @@ func TestRealViewerControlsAndFailedSiteRecovery(t *testing.T) {
 		chromedp.SetValue("#url", "http://example.com/", chromedp.ByQuery), chromedp.Click("#open-button", chromedp.ByQuery), chromedp.Poll(`document.querySelector('#browser-title').textContent === 'Interaction fixture'`, nil, chromedp.WithPollingTimeout(35*time.Second)),
 		chromedp.ActionFunc(func(context.Context) error { t.Log("session rendered"); return nil }),
 		poll(`document.querySelector('#browser-screen').getContext('2d').getImageData(10,110,1,1).data[0] < 250`),
-		click(100, 130), title("Clicked"), click(100, 30), chromedp.KeyEvent("Hello"), title("Typed Hello"),
+		poll(`(()=>{const c=document.querySelector('#browser-screen').getBoundingClientRect();const s=document.querySelector('.workspace').getBoundingClientRect();return c.width > innerWidth/2 && c.height > innerHeight/2 && s.right < c.left;})()`),
+		poll(`Array.from(document.querySelector('#region').options).filter(o=>!o.disabled).map(o=>o.value).join(',') === 'US,GB,DE,ES,JP'`),
+		chromedp.Click("#browser-fullscreen", chromedp.ByQuery),
+		poll(`document.fullscreenElement === document.querySelector('#browser-view') && document.querySelector('#browser-fullscreen').getAttribute('aria-pressed') === 'true'`),
+		click(100, 130), title("Clicked"),
+		chromedp.Click("#browser-fullscreen", chromedp.ByQuery), poll(`!document.fullscreenElement`),
+		click(100, 30), chromedp.KeyEvent("Hello"), title("Typed Hello"),
 		chromedp.Evaluate(`document.querySelector('#browser-screen').dispatchEvent(new WheelEvent('wheel',{deltaY:600,clientX:300,clientY:300}))`, nil), title("Scrolled"),
 		navigate("http://example.com/second"), title("Second 1"),
 		chromedp.Click("#browser-back", chromedp.ByQuery), title("Scrolled"),
@@ -143,8 +149,23 @@ func TestRealViewerControlsAndFailedSiteRecovery(t *testing.T) {
 		navigate("http://example.com/"), title("Interaction fixture"),
 		navigate("http://127.0.0.1"), poll(`document.querySelector('#browser-status').textContent.includes('blocked')`),
 		chromedp.Reload(), title("Interaction fixture"),
+		poll(`!document.querySelector('#session-details').hidden && document.querySelector('#detail-id').textContent === JSON.parse(sessionStorage.getItem('global-browser-session')).id && document.querySelector('#region').value === JSON.parse(sessionStorage.getItem('global-browser-session')).region`),
 		chromedp.CaptureScreenshot(&screenshot),
+		chromedp.ActionFunc(func(context.Context) error {
+			return os.WriteFile("/tmp/global-browser-viewer-desktop.png", screenshot, 0600)
+		}),
+		chromedp.EmulateViewport(390, 844),
+		poll(`document.documentElement.scrollWidth <= innerWidth && (()=>{const r=document.querySelector('#browser-screen').getBoundingClientRect();return Math.abs(r.width/r.height - 1.6) < .01;})()`),
+		click(100, 130), title("Clicked"), click(100, 30), chromedp.KeyEvent("Phone"), title("Typed Phone"),
+		navigate("http://example.com/second"), title("Second 3"),
+		chromedp.Click("#browser-back", chromedp.ByQuery), title("Typed Phone"),
+		chromedp.CaptureScreenshot(&screenshot),
+		chromedp.ActionFunc(func(context.Context) error {
+			return os.WriteFile("/tmp/global-browser-viewer-mobile.png", screenshot, 0600)
+		}),
+		chromedp.Click("#browser-fullscreen", chromedp.ByQuery), poll(`document.fullscreenElement === document.querySelector('#browser-view')`),
 		chromedp.Click("#end-session", chromedp.ByQuery), poll(`document.querySelector('#status-badge').textContent === 'Closed'`),
+		poll(`!document.body.classList.contains('browser-active') && !document.fullscreenElement`),
 	)
 	if err != nil {
 		var status string
@@ -164,5 +185,5 @@ func TestRealViewerControlsAndFailedSiteRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	service.Close()
-	t.Log("PASS main UI, rendered remote frames, click, typing, scroll, address, Back, Forward, Reload, failed-site recovery, SSRF, reconnect, End Session and cleanup")
+	t.Log("PASS main UI, large browser layout, fullscreen interaction, mobile controls, rendered frames, click, typing, scroll, address, Back, Forward, Reload, failed-site recovery, SSRF, reconnect, End Session and cleanup")
 }
