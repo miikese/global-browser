@@ -79,7 +79,7 @@ To select the installed executable explicitly:
 BROWSER_PATH=/opt/google/chrome/chrome go run ./cmd/server
 ```
 
-The executable and its runtime files must be installed under `/usr` or `/opt`. Automatic detection prefers native Google Chrome, then native Chromium. Sandbox or browser startup failures fail closed; the application never retries without isolation or disables Chromium's sandbox.
+The executable and its runtime files must be installed under `/usr` or `/opt`. Automatic detection prefers native Google Chrome, then native Chromium. Standard Chrome/Chromium launcher paths are resolved to their native executable, and the worker and browser smoke tests use the same selection policy. Snap launchers and custom shell wrappers are rejected. Sandbox or browser startup failures fail closed; the application never retries without isolation or disables Chromium's sandbox.
 
 To build a binary:
 

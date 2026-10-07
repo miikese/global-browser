@@ -79,10 +79,12 @@ func TestRealViewerControlsAndFailedSiteRecovery(t *testing.T) {
 	store, owner, password := accountStore(t)
 	server := httptest.NewServer(New(registry, service, "US", Options{Accounts: store}))
 	defer server.Close()
-	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
-	if path := os.Getenv("BROWSER_PATH"); path != "" {
-		opts = append(opts, chromedp.ExecPath(path))
+	path, err := worker.ResolveChromium(os.Getenv("BROWSER_PATH"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
+	opts = append(opts, chromedp.ExecPath(path))
 	alloc, stop := chromedp.NewExecAllocator(context.Background(), opts...)
 	defer stop()
 	root, closeBrowser := chromedp.NewContext(alloc)

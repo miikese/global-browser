@@ -47,17 +47,9 @@ func NewLocal(validator *security.Validator, chrome string, navigationTimeout ti
 	if err != nil {
 		return nil, ErrLaunch
 	}
-	if chrome == "" {
-		for _, candidate := range []string{"google-chrome-stable", "google-chrome", "chromium"} {
-			if path, err := exec.LookPath(candidate); err == nil && !strings.HasPrefix(path, "/snap/") {
-				chrome = path
-				break
-			}
-		}
-	}
-	chrome, err = filepath.EvalSymlinks(chrome)
-	if err != nil || filepath.Base(chrome) == "snap" || (!strings.HasPrefix(chrome, "/usr/") && !strings.HasPrefix(chrome, "/opt/")) {
-		return nil, fmt.Errorf("BROWSER_PATH must identify Chromium/Chrome installed under /usr or /opt")
+	chrome, err = ResolveChromium(chrome)
+	if err != nil {
+		return nil, err
 	}
 	executable, err := os.Executable()
 	if err != nil {

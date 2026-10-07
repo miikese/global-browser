@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"global-browser/internal/worker"
+
 	"github.com/chromedp/chromedp"
 )
 
@@ -47,10 +49,12 @@ func run() error {
 		return fmt.Errorf("login input unavailable")
 	}
 	input.Reset()
-	options := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
-	if path := os.Getenv("BROWSER_PATH"); path != "" {
-		options = append(options, chromedp.ExecPath(path))
+	path, err := worker.ResolveChromium(os.Getenv("BROWSER_PATH"))
+	if err != nil {
+		return err
 	}
+	options := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
+	options = append(options, chromedp.ExecPath(path))
 	allocator, stop := chromedp.NewExecAllocator(context.Background(), options...)
 	defer stop()
 	ctx, cancel := chromedp.NewContext(allocator)
