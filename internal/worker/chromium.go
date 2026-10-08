@@ -33,6 +33,10 @@ import (
 // Run is called only by the re-executed server inside bubblewrap. No TCP control
 // endpoint leaves that network namespace; the parent uses control.sock.
 func Run(chrome string, navigationTimeout time.Duration) error {
+	return run(chrome, navigationTimeout)
+}
+
+func run(chrome string, navigationTimeout time.Duration, extraOptions ...chromedp.ExecAllocatorOption) error {
 	life, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	bridge, err := net.Listen("tcp", "127.0.0.1:0")
@@ -52,7 +56,7 @@ func Run(chrome string, navigationTimeout time.Duration) error {
 		chromedp.Flag("proxy-bypass-list", "<-loopback>"),
 		chromedp.ProxyServer("http://" + bridge.Addr().String()),
 	}
-	allocator, cancelAllocator := chromedp.NewExecAllocator(life, options...)
+	allocator, cancelAllocator := chromedp.NewExecAllocator(life, append(options, extraOptions...)...)
 	defer cancelAllocator()
 	root, cancelRoot := chromedp.NewContext(allocator)
 	defer cancelRoot()
@@ -101,6 +105,7 @@ func Run(chrome string, navigationTimeout time.Duration) error {
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
 	mux.HandleFunc("GET /frame", pages.frame)
 	mux.HandleFunc("POST /control", pages.control)
+	mux.HandleFunc("POST /verify", controller.verify)
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second, MaxHeaderBytes: 4096}
 	go server.Serve(listener)
 	defer server.Close()

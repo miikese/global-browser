@@ -212,7 +212,7 @@ func run() error {
 			conn.CloseNow()
 		}
 		cancel()
-		verified := session.Mode == "webshare" && session.Routing.Status == "verified" && session.Routing.Region == region && session.Routing.IP != ""
+		verified := session.Mode == "webshare" && session.Routing.Status == "verified" && session.Routing.Region == region && session.Routing.IP != "" && session.Routing.ProxyConfigured && session.Routing.VerifiedBy == "chromium"
 		pageLoaded := title == "Example Domain" && pageError == ""
 		if !verified || !frameOK || !pageLoaded {
 			fmt.Printf("%s: FAIL (verified=%t, rendered=%t, page_loaded=%t, page_error=%q, websocket_HTTP=%d, websocket_close=%d)\n", region, verified, frameOK, pageLoaded, pageError, wsStatus, websocket.CloseStatus(wsErr))

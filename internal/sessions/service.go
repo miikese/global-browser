@@ -185,7 +185,7 @@ func (s *Service) CreateWithPolicy(ctx context.Context, rawURL, code, owner stri
 	stop()
 	if err != nil {
 		cancel()
-		if errors.Is(err, routing.ErrAuthentication) || errors.Is(err, routing.ErrVerification) || errors.Is(err, routing.ErrUnavailable) {
+		if errors.Is(err, routing.ErrAuthentication) || errors.Is(err, routing.ErrVerification) || errors.Is(err, routing.ErrUnavailable) || errors.Is(err, routing.ErrConnection) {
 			s.recordRouteHealth(region.Code, "Routing verification failed")
 		}
 		slog.Warn("session launch or routing failure", "region", region.Code)
@@ -202,13 +202,17 @@ func (s *Service) CreateWithPolicy(ctx context.Context, rawURL, code, owner stri
 		session.Routing = routed.RoutingStatus()
 		session.Mode = session.Routing.Mode
 	}
-	if s.Mode() != "local" && (session.Routing.Status != "verified" || session.Mode != s.Mode() || session.Routing.Region != region.Code || session.Routing.IP == "") {
+	if session.Mode != s.Mode() || s.Mode() == "local" && (session.Routing.Status != "local" || session.Routing.ProxyConfigured) || s.Mode() != "local" && (session.Routing.Status != "verified" || session.Routing.Region != region.Code || session.Routing.IP == "" || !session.Routing.ProxyConfigured || session.Routing.VerifiedBy != "chromium") {
 		cancel()
 		_ = handle.Close()
 		return browser.Session{}, routing.ErrVerification
 	}
 	if session.Routing.Status == "verified" {
-		session.Message = "Regional routing verified: " + session.Routing.Region + " · " + session.Routing.IP
+		label := "Provider"
+		if session.Mode == "webshare" {
+			label = "Webshare"
+		}
+		session.Message = label + " routing — " + session.Routing.Region + " verified"
 		s.recordRouteHealth(region.Code, "Verified")
 	}
 	slog.Info("session created", "id", id, "region", region.Code, "routing", session.Routing.Status)

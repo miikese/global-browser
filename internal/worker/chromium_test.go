@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/chromedp"
 	"global-browser/internal/browser"
 	"global-browser/internal/routing"
 	"global-browser/internal/security"
@@ -24,7 +25,9 @@ func TestMain(m *testing.M) {
 		if err != nil {
 			os.Exit(2)
 		}
-		if Run(os.Args[2], timeout) != nil {
+		// Offline HTTP fixtures have no TLS certificate. Disable automatic HTTPS
+		// upgrades only in this test executable; production Run keeps its defaults.
+		if run(os.Args[2], timeout, chromedp.Flag("disable-features", "HttpsUpgrades")) != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)

@@ -1,4 +1,6 @@
 // A single tab owns its temporary access token. It never appears in a URL.
+import { sessionRoutingLabel } from '/routing.js';
+
 export class Viewer {
   constructor(requestJSON, onEnd) {
     this.request = requestJSON;
@@ -40,7 +42,7 @@ export class Viewer {
     this.context.fillStyle = '#ffffff';
     this.context.fillRect(0, 0, this.canvas.width, this.canvas.height);
     document.querySelector('#browser-region').textContent = `${session.region} · ${session.mode} routing`;
-    document.querySelector('.viewer-note').textContent = session.message + ' Click the display to type; Escape returns keyboard focus.';
+    document.querySelector('.viewer-note').textContent = sessionRoutingLabel(session) + ' Click the display to type; Escape returns keyboard focus.';
     clearInterval(this.countdownTimer);
     const countdown = () => {
       if (session.unlimited) { document.querySelector('#browser-expires').textContent = 'Owner session · no user time limit'; return; }

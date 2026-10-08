@@ -23,19 +23,24 @@ import (
 var ErrUnavailable = errors.New("geographic routing for this region is not configured")
 var ErrVerification = errors.New("routing verification failed; outbound IP and country could not be confirmed")
 var ErrAuthentication = errors.New("proxy authentication failed (HTTP 407); check current Webshare Direct credentials locally")
+var ErrConnection = errors.New("the configured proxy connection could not be established")
 
 const LocalMessage = "Local routing mode — selected region does not change the external IP."
+const BrowserVerifyURL = "https://ipwho.is/?fields=ip,country_code,success"
 
 type DialFunc func(context.Context, string, string) (net.Conn, error)
 type Status struct {
-	Mode   string `json:"mode"`
-	Status string `json:"status"`
-	IP     string `json:"observed_ip,omitempty"`
-	Region string `json:"observed_region,omitempty"`
+	Mode            string `json:"mode"`
+	Status          string `json:"status"`
+	IP              string `json:"observed_ip,omitempty"`
+	Region          string `json:"observed_region,omitempty"`
+	ProxyConfigured bool   `json:"proxy_configured"`
+	VerifiedBy      string `json:"verified_by,omitempty"`
 }
 type Route struct {
-	Dial   DialFunc
-	Status Status
+	Dial            DialFunc
+	Status          Status
+	VerificationURL string
 }
 type Provider interface {
 	ConfigureSession(context.Context, string, string) (Route, error)
@@ -148,7 +153,7 @@ func (r *Router) RegionAvailable(gateway string) bool {
 }
 func (r *Router) ConfigureSession(ctx context.Context, region, gateway string) (Route, error) {
 	if r.mode == "local" {
-		return Route{r.validator.DialContext, Status{Mode: "local", Status: "local"}}, nil
+		return Route{Dial: r.validator.DialContext, Status: Status{Mode: "local", Status: "local"}}, nil
 	}
 	if r.mode == "webshare" {
 		gateway = region
@@ -164,7 +169,11 @@ func (r *Router) ConfigureSession(ctx context.Context, region, gateway string) (
 	if err != nil {
 		return Route{}, err
 	}
-	return Route{dial, status}, nil
+	endpoint := r.verificationURL
+	if r.mode == "webshare" {
+		endpoint = BrowserVerifyURL
+	}
+	return Route{Dial: dial, Status: status, VerificationURL: endpoint}, nil
 }
 
 // HealthCheck uses the same pinned tunnel path as browser traffic and refuses
@@ -189,6 +198,9 @@ func (r *Router) verifyAt(ctx context.Context, dial DialFunc, region, endpoint s
 	if err != nil {
 		if errors.Is(err, ErrAuthentication) {
 			return Status{}, false, errors.Join(ErrVerification, ErrAuthentication)
+		}
+		if errors.Is(err, ErrConnection) {
+			return Status{}, false, ErrConnection
 		}
 		var networkError net.Error
 		retry := errors.As(err, &networkError) && (networkError.Timeout() || networkError.Temporary())
@@ -217,7 +229,7 @@ func (r *Router) verifyAt(ctx context.Context, dial DialFunc, region, endpoint s
 	if decoder.Decode(new(any)) != io.EOF || observed.Success != nil && !*observed.Success {
 		return Status{}, true, ErrVerification
 	}
-	return Status{Mode: r.mode, Status: "verified", IP: observed.IP, Region: observed.Country}, false, nil
+	return Status{Mode: r.mode, Status: "verified", IP: observed.IP, Region: observed.Country, ProxyConfigured: true, VerifiedBy: "gateway_probe"}, false, nil
 }
 func (r *Router) dial(ctx context.Context, proxy *url.URL, address string) (net.Conn, error) {
 	connectCtx, cancel := context.WithTimeout(ctx, r.requestTimeout)
@@ -273,7 +285,7 @@ func (r *Router) connectPinned(ctx context.Context, proxy *url.URL, target strin
 	}
 	conn, err := dialGateway(ctx, "tcp", proxyAddr)
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, ErrConnection
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	ok := false
@@ -291,7 +303,7 @@ func (r *Router) connectPinned(ctx context.Context, proxy *url.URL, target strin
 		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(proxy.User.Username()+":"+password)))
 	}
 	if req.Write(conn) != nil {
-		return nil, ErrUnavailable
+		return nil, ErrConnection
 	}
 	reader := bufio.NewReader(io.LimitReader(conn, 32768))
 	resp, err := http.ReadResponse(reader, req)
@@ -299,11 +311,11 @@ func (r *Router) connectPinned(ctx context.Context, proxy *url.URL, target strin
 		return nil, ErrAuthentication
 	}
 	if err != nil || resp.StatusCode != 200 {
-		return nil, ErrUnavailable
+		return nil, ErrConnection
 	}
 	// No application bytes have been sent yet; a proxy must not inject any.
 	if reader.Buffered() != 0 {
-		return nil, ErrUnavailable
+		return nil, ErrConnection
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

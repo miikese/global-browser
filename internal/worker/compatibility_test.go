@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	"global-browser/internal/browser"
+	"global-browser/internal/routing"
 	"global-browser/internal/security"
 )
 
@@ -20,9 +21,15 @@ func TestChromiumFormsCookiesRedirectsPopupsAndWebSocket(t *testing.T) {
 	if os.Getenv("GLOBAL_BROWSER_INTEGRATION") != "1" {
 		t.Skip("opt-in isolated Chromium compatibility test")
 	}
-	var requests, webSockets atomic.Int32
+	var requests, webSockets, scripts, images atomic.Int32
+	var apiAuth atomic.Bool
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		if r.URL.Path == "/verify" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"success":true,"ip":"8.8.8.8","country_code":"US"}`)
+			return
+		}
 		switch r.URL.Path {
 		case "/form":
 			http.SetCookie(w, &http.Cookie{Name: "session", Value: "fixture", HttpOnly: true, SameSite: http.SameSiteLaxMode, Path: "/"})
@@ -57,8 +64,17 @@ func TestChromiumFormsCookiesRedirectsPopupsAndWebSocket(t *testing.T) {
 		case "/popup-child":
 			fmt.Fprint(w, `<title>Popup visible</title><button style="position:absolute;left:0;top:0;width:300px;height:60px" onclick="window.opener.document.title='Opener updated';window.close()">Finish</button>`)
 		case "/features":
-			fmt.Fprint(w, `<title>Features starting</title><script>localStorage.setItem('compat','yes');sessionStorage.setItem('compat','yes');Promise.all([fetch('/fetch').then(r=>r.text()),new Promise(resolve=>{const x=new XMLHttpRequest();x.open('GET','/xhr');x.onload=()=>resolve(x.responseText);x.send()}),new Promise(resolve=>{const ws=new WebSocket('ws://example.com/ws');ws.onmessage=e=>{ws.close();resolve(e.data)}})]).then(results=>{if(results.join(',')==='fetch,xhr,ws'&&localStorage.getItem('compat')==='yes'&&sessionStorage.getItem('compat')==='yes')document.title='Features passed'})</script>`)
+			fmt.Fprint(w, `<title>Features starting</title><script src="/asset.js"></script><script>localStorage.setItem('compat','yes');sessionStorage.setItem('compat','yes');Promise.all([fetch('/fetch',{headers:{Authorization:'Bearer fixture-token'}}).then(r=>r.text()),new Promise(resolve=>{const x=new XMLHttpRequest();x.open('GET','/xhr');x.onload=()=>resolve(x.responseText);x.send()}),new Promise(resolve=>{const ws=new WebSocket('ws://example.com/ws');ws.onmessage=e=>{ws.close();resolve(e.data)}}),new Promise(resolve=>{const image=new Image();image.onload=()=>resolve('image');image.src='/asset.svg'})]).then(results=>{if(results.join(',')==='fetch,xhr,ws,image'&&window.scriptLoaded&&localStorage.getItem('compat')==='yes'&&sessionStorage.getItem('compat')==='yes')document.title='Features passed'})</script>`)
+		case "/asset.js":
+			scripts.Add(1)
+			w.Header().Set("Content-Type", "text/javascript")
+			fmt.Fprint(w, "window.scriptLoaded=true;")
+		case "/asset.svg":
+			images.Add(1)
+			w.Header().Set("Content-Type", "image/svg+xml")
+			fmt.Fprint(w, `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>`)
 		case "/fetch":
+			apiAuth.Store(r.Header.Get("Authorization") == "Bearer fixture-token")
 			fmt.Fprint(w, "fetch")
 		case "/xhr":
 			fmt.Fprint(w, "xhr")
@@ -83,7 +99,7 @@ func TestChromiumFormsCookiesRedirectsPopupsAndWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local.Routing = fixtureRouting{fixture.Listener.Addr().String()}
+	local.Routing = verificationFixtureRoute{fixtureRouting{fixture.Listener.Addr().String()}}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	h, err := local.Open(ctx, browser.Request{URL: "http://example.com/form", Region: "US"})
@@ -91,6 +107,9 @@ func TestChromiumFormsCookiesRedirectsPopupsAndWebSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
+	if status := h.(interface{ RoutingStatus() routing.Status }).RoutingStatus(); status.Mode != "webshare" || status.VerifiedBy != "chromium" {
+		t.Fatal("compatibility traffic has no browser-verified route", status)
+	}
 	command := func(c browser.Command) {
 		t.Helper()
 		if err := h.Control(ctx, c); err != nil {
@@ -126,7 +145,7 @@ func TestChromiumFormsCookiesRedirectsPopupsAndWebSocket(t *testing.T) {
 	}
 	command(browser.Command{Type: "navigate", URL: "http://example.com/features"})
 	wait("Features passed", 1)
-	if requests.Load() < 10 || webSockets.Load() != 1 {
+	if requests.Load() < 10 || webSockets.Load() != 1 || scripts.Load() != 1 || images.Load() != 1 || !apiAuth.Load() {
 		t.Fatal("fixture routing did not handle all expected browser traffic")
 	}
 	command(browser.Command{Type: "navigate", URL: "http://example.com/popup"})

@@ -204,9 +204,13 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusCreated, session)
 	case errors.Is(err, routing.ErrAuthentication):
-		writeError(w, http.StatusServiceUnavailable, "PROXY_AUTH_FAILED", err.Error())
-	case errors.Is(err, routing.ErrUnavailable), errors.Is(err, routing.ErrVerification):
-		writeError(w, http.StatusServiceUnavailable, "ROUTING_FAILED", err.Error())
+		writeError(w, http.StatusServiceUnavailable, "PROXY_AUTH_ERROR", err.Error())
+	case errors.Is(err, routing.ErrConnection):
+		writeError(w, http.StatusServiceUnavailable, "PROXY_CONNECTION_ERROR", err.Error())
+	case errors.Is(err, routing.ErrUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "PROXY_CONFIGURATION_ERROR", err.Error())
+	case errors.Is(err, routing.ErrVerification):
+		writeError(w, http.StatusServiceUnavailable, "PROXY_VERIFICATION_FAILED", err.Error())
 	case errors.Is(err, sessions.ErrCapacity):
 		writeError(w, http.StatusTooManyRequests, "session_limit", err.Error())
 	case errors.Is(err, worker.ErrLaunch):

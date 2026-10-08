@@ -119,7 +119,7 @@ def start(path, values):
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in ('start', 'stop', 'restart', 'status'):
         raise ValueError('Usage: ./scripts/background.sh start|stop|restart|status')
-    values = runtime_environment(service=True)
+    values = runtime_environment(service=True, require_routing=sys.argv[1] in ('start', 'restart'))
     base = values.get('XDG_RUNTIME_DIR') or str(Path.home() / '.cache')
     directory = Path(base) / 'global-browser'
     if directory.is_symlink():

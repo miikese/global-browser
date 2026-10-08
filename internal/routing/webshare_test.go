@@ -187,8 +187,11 @@ func TestWebshareVerificationAndBrowserUseSameProxy(t *testing.T) {
 			// construction always requires a public HTTPS inspection endpoint.
 			router.verificationURL = "http://inspection.example.com/"
 			route, err := router.ConfigureSession(context.Background(), country, "unrelated-registry-gateway")
-			if err != nil || route.Status != (Status{Mode: "webshare", Status: "verified", IP: "8.8.8.8", Region: country}) {
+			if err != nil || route.Status != (Status{Mode: "webshare", Status: "verified", IP: "8.8.8.8", Region: country, ProxyConfigured: true, VerifiedBy: "gateway_probe"}) {
 				t.Fatalf("verification failed: %+v %v", route.Status, err)
+			}
+			if route.VerificationURL != BrowserVerifyURL {
+				t.Fatal("Webshare did not require the independent Chromium ipwho.is check")
 			}
 			transport := &http.Transport{DialContext: route.Dial}
 			defer transport.CloseIdleConnections()
@@ -266,7 +269,11 @@ func TestWebshareFailsClosed(t *testing.T) {
 			}
 			router.verificationURL = "http://inspection.example.com/"
 			route, err := router.ConfigureSession(context.Background(), "JP", "gateway-c")
-			if !errors.Is(err, ErrVerification) || route.Dial != nil || router.Mode() != "webshare" {
+			want := ErrVerification
+			if tc.connectStatus == 403 {
+				want = ErrConnection
+			}
+			if !errors.Is(err, want) || route.Dial != nil || router.Mode() != "webshare" {
 				t.Fatal("verification failure did not block route")
 			}
 			if errors.Is(err, ErrAuthentication) != (tc.connectStatus == 407) {

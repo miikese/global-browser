@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,6 +66,9 @@ func (l *Local) Open(ctx context.Context, request browser.Request) (browser.Hand
 		route, err = l.Routing.ConfigureSession(ctx, request.Region, request.GatewayID)
 		if err != nil {
 			return nil, err
+		}
+		if route.Status.Mode != l.Routing.Mode() || (route.Status.Mode != "local" && (route.Dial == nil || !route.Status.ProxyConfigured || route.VerificationURL == "")) {
+			return nil, routing.ErrVerification
 		}
 	}
 	dir, err := os.MkdirTemp("", "global-browser-")
@@ -122,6 +126,32 @@ func (l *Local) Open(ctx context.Context, request browser.Request) (browser.Hand
 		case <-ticker.C:
 		}
 	}
+	// Verify in this actual Chromium process before visiting the requested site.
+	// The gateway probe alone cannot make a browser session ready.
+	if route.Status.Mode != "local" {
+		endpoint, err := l.validator.Validate(ctx, route.VerificationURL)
+		if err != nil {
+			_ = h.Close()
+			return nil, routing.ErrVerification
+		}
+		parsed, _ := url.Parse(endpoint)
+		if parsed.Path == "" {
+			parsed.Path = "/"
+		}
+		endpoint = parsed.String()
+		var observed browserObservation
+		err = h.call(ctx, "/verify", browser.Command{Type: "navigate", URL: endpoint}, &observed)
+		if err == nil {
+			h.routing, err = verifiedBrowserStatus(ctx, l.validator, route.Status.Mode, request.Region, observed)
+		}
+		if err != nil {
+			_ = h.Close()
+			if errors.Is(err, routing.ErrVerification) {
+				return nil, err
+			}
+			return nil, routing.ErrVerification
+		}
+	}
 	// Empty URL is internal-only for the offline runtime self-test. API URL
 	// validation still rejects empty destinations before reaching the worker.
 	if request.URL != "" {
@@ -176,6 +206,18 @@ func (h *localHandle) call(ctx context.Context, path string, payload any, result
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
+		if path == "/verify" {
+			var failure struct {
+				Code string `json:"code"`
+			}
+			if json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&failure) == nil {
+				switch failure.Code {
+				case "BROWSER_VERIFICATION_NAVIGATION_FAILED", "BROWSER_VERIFICATION_READ_FAILED", "BROWSER_VERIFICATION_REDIRECTED", "BROWSER_VERIFICATION_HTTP_FAILED", "BROWSER_VERIFICATION_URL_CHANGED", "BROWSER_VERIFICATION_BODY_TOO_LARGE", "BROWSER_VERIFICATION_JSON_FAILED":
+					return fmt.Errorf("%w: %s", routing.ErrVerification, failure.Code)
+				}
+			}
+			return routing.ErrVerification
+		}
 		if response.StatusCode == http.StatusUnprocessableEntity {
 			var failure browser.NavigationError
 			if json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&failure) == nil && failure.Code != "" {

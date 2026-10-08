@@ -43,7 +43,8 @@ def main():
             session = request('/api/sessions', {'url': 'https://example.com', 'region': code})
             routing = session['routing']
             if (not configured or session['mode'] != 'webshare' or routing['status'] != 'verified'
-                    or routing.get('observed_region') != code or not routing.get('observed_ip')):
+                    or routing.get('observed_region') != code or not routing.get('observed_ip')
+                    or not routing.get('proxy_configured') or routing.get('verified_by') != 'chromium'):
                 raise ValueError('Session returned inconsistent routing metadata.')
             print(f'{code}: ROUTING PASS — Chromium started; rendered display check still required; '
                   f'IP {routing["observed_ip"]}, country {routing["observed_region"]}', flush=True)
@@ -51,7 +52,7 @@ def main():
             if not configured and error.code == 503:
                 body = json.load(error)
                 detail = body.get('error', {})
-                if detail.get('code') != 'ROUTING_FAILED' or 'not configured' not in detail.get('message', ''):
+                if detail.get('code') != 'PROXY_CONFIGURATION_ERROR' or 'not configured' not in detail.get('message', ''):
                     raise ValueError('Missing route did not fail closed.')
                 print(f'{code}: UNCONFIGURED — HTTP 503, no local fallback', flush=True)
                 failures += 1

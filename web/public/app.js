@@ -1,5 +1,6 @@
 import { suggestRegion } from "/country.js";
 import { Viewer } from "/viewer.js";
+import { routingSummary, sessionRoutingLabel } from "/routing.js";
 import { request as requestJSON, header, banner, element, defaultPreferences, loadPreferences } from "/shared.js";
 
 const form = document.querySelector("#session-form");
@@ -56,6 +57,9 @@ function renderLaunchpad() {
 }
 
 function showSession(session) {
+  const routingMessage = sessionRoutingLabel(session);
+  document.querySelector('.phase-note p').textContent = routingMessage;
+  document.querySelector('.session-footer').textContent = routingMessage;
   document.querySelector("#url").value = session.url;
   regionSelect.value = session.region;
   document.querySelector("#detail-url").textContent = session.url;
@@ -63,11 +67,12 @@ function showSession(session) {
   document.querySelector("#detail-region").textContent = `${region?.name ?? session.region} · ${session.mode} routing`;
   document.querySelector("#detail-ip").textContent = session.routing?.observed_ip || 'Unverified';
   document.querySelector("#detail-country").textContent = session.routing?.observed_region || 'Unverified';
-  document.querySelector("#detail-verification").textContent = session.routing?.status === 'verified' ? 'VERIFIED' : 'Local routing';
+  document.querySelector("#detail-proxy").textContent = session.routing?.proxy_configured === true ? 'Yes' : 'No';
+  document.querySelector("#detail-verification").textContent = session.routing?.status === 'verified' && session.routing?.verified_by === 'chromium' ? 'VERIFIED by Chromium' : session.mode === 'local' ? 'Local routing' : 'Unverified';
   document.querySelector("#detail-id").textContent = session.id;
   document.querySelector("#detail-created").textContent = new Date(session.created_at).toLocaleString();
   details.hidden = false;
-  setStatus("Ready", "Your browser is ready", session.message);
+  setStatus("Ready", "Your browser is ready", routingMessage);
 }
 
 function setStatus(badge, title, message, isError = false) {
@@ -81,7 +86,7 @@ async function initialize() {
   try {
     const data = await requestJSON("/api/regions");
     regions = data.regions;
-    const routingMessage = data.mode === 'webshare' ? 'Webshare routing — selected region must pass outbound verification.' : data.mode === 'provider' ? 'Provider routing — selected region must pass outbound verification.' : 'Local routing mode — selected region does not change the external IP.';
+    const routingMessage = routingSummary(data.mode);
     document.querySelector('.phase-note p').textContent = routingMessage;
     document.querySelector('.session-footer').textContent = routingMessage;
     document.querySelector('.viewer-note').textContent = routingMessage + ' Click the display to type; Escape returns keyboard focus.';

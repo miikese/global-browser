@@ -134,6 +134,7 @@ func TestRealViewerControlsAndFailedSiteRecovery(t *testing.T) {
 		chromedp.ActionFunc(func(context.Context) error { t.Log("frontend loaded"); return nil }),
 		chromedp.SetValue("#url", "http://example.com/", chromedp.ByQuery), chromedp.Click("#open-button", chromedp.ByQuery), chromedp.Poll(`document.querySelector('#browser-title').textContent === 'Interaction fixture'`, nil, chromedp.WithPollingTimeout(35*time.Second)),
 		chromedp.ActionFunc(func(context.Context) error { t.Log("session rendered"); return nil }),
+		poll(`document.querySelector('#status-message').textContent === 'Local routing mode — selected region does not change the external IP.' && document.querySelector('#detail-proxy').textContent === 'No'`),
 		poll(`document.querySelector('#browser-screen').getContext('2d').getImageData(10,110,1,1).data[0] < 250`),
 		poll(`(()=>{const c=document.querySelector('#browser-screen').getBoundingClientRect();const s=document.querySelector('.workspace').getBoundingClientRect();return c.width > innerWidth/2 && c.height > innerHeight/2 && s.right < c.left;})()`),
 		poll(`Array.from(document.querySelector('#region').options).filter(o=>!o.disabled).map(o=>o.value).join(',') === 'US,GB,DE,ES,JP'`),

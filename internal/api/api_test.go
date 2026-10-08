@@ -49,11 +49,14 @@ func TestRegionalModeAndFailures(t *testing.T) {
 			err    error
 			want   int
 		}{
-			{"verified", routing.Status{Mode: mode, Status: "verified", IP: "8.8.8.8", Region: "JP"}, nil, 201},
+			{"verified", routing.Status{Mode: mode, Status: "verified", IP: "8.8.8.8", Region: "US", ProxyConfigured: true, VerifiedBy: "chromium"}, nil, 201},
 			{"missing proxy", routing.Status{}, routing.ErrUnavailable, 503},
+			{"authentication failure", routing.Status{}, routing.ErrAuthentication, 503},
+			{"connection failure", routing.Status{}, routing.ErrConnection, 503},
 			{"failed verification", routing.Status{}, routing.ErrVerification, 503},
+			{"gateway-only verification", routing.Status{Mode: mode, Status: "verified", IP: "8.8.8.8", Region: "US", ProxyConfigured: true, VerifiedBy: "gateway_probe"}, nil, 503},
 			{"local fallback", routing.Status{Mode: "local", Status: "local"}, nil, 503},
-			{"wrong country", routing.Status{Mode: mode, Status: "verified", IP: "8.8.8.8", Region: "US"}, nil, 503},
+			{"wrong country", routing.Status{Mode: mode, Status: "verified", IP: "8.8.8.8", Region: "GB"}, nil, 503},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				registry, err := regions.Load("../../configs/regions.json")
@@ -74,17 +77,27 @@ func TestRegionalModeAndFailures(t *testing.T) {
 						t.Fatal("routing mode not reported")
 					}
 				}
-				req := httptest.NewRequest("POST", "/api/sessions", strings.NewReader(`{"url":"https://example.com","region":"JP"}`))
+				req := httptest.NewRequest("POST", "/api/sessions", strings.NewReader(`{"url":"https://example.com","region":"US"}`))
 				req.Header.Set("Content-Type", "application/json")
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, req)
 				if w.Code != tc.want {
 					t.Fatalf("got %d, expected %d", w.Code, tc.want)
 				}
-				if tc.want == 503 && !strings.Contains(w.Body.String(), `"code":"ROUTING_FAILED"`) {
+				code := "PROXY_VERIFICATION_FAILED"
+				if tc.name == "missing proxy" {
+					code = "PROXY_CONFIGURATION_ERROR"
+				}
+				if tc.name == "authentication failure" {
+					code = "PROXY_AUTH_ERROR"
+				}
+				if tc.name == "connection failure" {
+					code = "PROXY_CONNECTION_ERROR"
+				}
+				if tc.want == 503 && !strings.Contains(w.Body.String(), `"code":"`+code+`"`) {
 					t.Fatal("routing error not reported")
 				}
-				if tc.want == 201 && (!strings.Contains(w.Body.String(), `"mode":"`+mode+`"`) || !strings.Contains(w.Body.String(), `"observed_region":"JP"`)) {
+				if tc.want == 201 && (!strings.Contains(w.Body.String(), `"mode":"`+mode+`"`) || !strings.Contains(w.Body.String(), `"observed_region":"US"`)) {
 					t.Fatal("verified session routing not reported")
 				}
 			})

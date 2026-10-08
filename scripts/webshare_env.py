@@ -69,9 +69,12 @@ def environment():
     return {**read_env(), **os.environ}
 
 
-def runtime_environment(service=False):
+def runtime_environment(service=False, require_routing=False):
     """One browser/config selection policy for foreground and user services."""
     values = environment()
+    if require_routing and not values.get('ROUTING_MODE'):
+        raise ValueError('PROXY_CONFIGURATION_ERROR: set ROUTING_MODE explicitly in .env or the environment. '
+                         'Run ./scripts/configure-webshare.sh for Webshare, or ROUTING_MODE=local ./scripts/run-local.sh for a local preview.')
     if not values.get('BROWSER_PATH') and Path('/usr/bin/google-chrome').is_file():
         values['BROWSER_PATH'] = '/usr/bin/google-chrome'
     if service:
