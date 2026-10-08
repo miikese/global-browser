@@ -86,10 +86,22 @@ export class Viewer {
         this.fields.disabled = false;
         this.setStatus('Connected · Click the display to type');
       } else if (message.type === 'state') {
+        const count = message.state.tab_count || 1;
+        document.querySelector('#browser-tab-next').textContent = `Tabs (${count})`;
+        document.querySelector('#browser-tab-next').disabled = count < 2;
+        document.querySelector('#browser-tab-close').disabled = !message.state.can_close_tab;
+        const diagnostics = document.querySelector('#browser-diagnostics');
+        diagnostics.replaceChildren();
+        for (const item of message.state.diagnostics || []) {
+          const row = document.createElement('li');
+          row.textContent = `${item.category} · ${item.resource}${item.status ? ' · HTTP ' + item.status : ''}`;
+          diagnostics.append(row);
+        }
+        if (!diagnostics.children.length) { const row = document.createElement('li'); row.textContent = 'No errors reported in this tab.'; diagnostics.append(row); }
         if (document.activeElement !== this.address) this.address.value = message.state.url;
         document.querySelector('#browser-title').textContent = message.state.title || 'Your browser';
         if (message.state.error) this.setStatus(`${message.state.error_code ? message.state.error_code + ': ' : ''}${message.state.error}`, true);
-        else if (Date.now() > (this.errorUntil || 0)) this.setStatus(message.state.loading ? 'Loading page…' : 'Connected · Click the display to type');
+        else if (Date.now() > (this.errorUntil || 0)) this.setStatus(message.state.notice || (message.state.loading ? 'Loading page…' : 'Connected · Click the display to type'));
       } else if (message.type === 'error') {
         this.errorUntil = Date.now() + 7000;
         this.setStatus(`${message.code ? message.code + ': ' : ''}${message.message}`, true);
@@ -165,6 +177,7 @@ export class Viewer {
       this.setStatus('Loading page…');
     });
     for (const type of ['back', 'forward', 'reload']) document.querySelector(`#browser-${type}`).addEventListener('click', () => this.send({ type }));
+    for (const [id, type] of [['browser-tab-next', 'tab_next'], ['browser-tab-close', 'tab_close']]) document.querySelector(`#${id}`).addEventListener('click', () => this.send({ type }));
     const modifiers = (event) => (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
     const position = (event) => {
       const rect = this.canvas.getBoundingClientRect();

@@ -161,7 +161,7 @@ func TestNavigationErrorCategories(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		code string
-	}{{context.DeadlineExceeded, "NAVIGATION_TIMEOUT"}, {errors.New("net::ERR_NAME_NOT_RESOLVED"), "DNS_FAILED"}, {errors.New("net::ERR_TUNNEL_CONNECTION_FAILED"), "SITE_BLOCKED"}, {errors.New("connection refused"), "SITE_UNAVAILABLE"}} {
+	}{{context.DeadlineExceeded, "NAVIGATION_TIMEOUT"}, {errors.New("net::ERR_NAME_NOT_RESOLVED"), "DNS_FAILED"}, {errors.New("net::ERR_TUNNEL_CONNECTION_FAILED"), "PROXY_ERROR"}, {errors.New("net::ERR_CONNECTION_RESET"), "NETWORK_ERROR"}, {errors.New("connection refused"), "SITE_UNAVAILABLE"}} {
 		t.Run(tc.code, func(t *testing.T) {
 			if got := navigationFailure(tc.err); got.Code != tc.code {
 				t.Fatal(got)

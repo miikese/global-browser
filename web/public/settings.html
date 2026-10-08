@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+ <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+ <meta name="color-scheme" content="light dark"><title>Global Browser · Settings</title>
+ <link rel="stylesheet" href="/styles.css"><script type="module" src="/settings.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#settings-content">Skip to settings</a>
+<header class="site-header">
+ <a class="brand" href="/">◎ global<span class="brand-light">browser</span></a>
+ <nav id="public-nav" hidden aria-label="Public"><a href="/">Home</a><a href="/login">Login</a></nav>
+ <nav id="account-nav" hidden aria-label="Account"><a href="/browser">Browser</a><a href="/account">My Account</a><a href="/notifications">Notifications <span id="unread-count" class="status-badge" hidden></span></a><a href="/pricing">Pricing</a><a href="/settings">Settings</a><a id="admin-link" href="/admin" hidden>Dashboard</a><span id="account-email" class="subtle"></span><button id="logout-button" type="button">Logout</button></nav>
+</header>
+<main class="business-main" id="settings-content">
+ <p class="eyebrow">MAKE SPACE FOR YOUR PERSPECTIVE</p>
+ <div class="settings-title"><div><h1>Your browser. Your rhythm.</h1><p>Set up a workspace that feels like yours.</p></div><span class="status-badge">Personal settings</span></div>
+ <p id="settings-status" role="status" aria-live="polite">Loading your settings…</p>
+ <div class="settings-layout">
+  <aside class="settings-sidebar"><nav aria-label="Settings sections"><a href="#appearance">Appearance</a><a href="#browsing">Browsing defaults</a><a href="#destinations">Saved destinations</a><a href="#settings-account">Account</a></nav><p>Preferences are saved to your account and follow you when you log in on another device.</p></aside>
+  <form id="settings-form">
+   <fieldset id="settings-fields" disabled>
+    <section class="panel settings-card" id="appearance"><div class="settings-card-heading"><span class="step-number">01</span><div><h2>Find your focus</h2><p>Appearance and accessibility for your workspace.</p></div></div>
+     <div class="form-grid"><div><label for="setting-theme">Theme</label><select id="setting-theme"><option value="system">Follow device</option><option value="light">Light</option><option value="dark">Dark</option></select></div><div><label for="setting-currency">Pricing currency</label><select id="setting-currency"><option value="NGN">₦ Nigerian naira</option><option value="USD">$ US dollar</option></select></div></div>
+     <label class="check setting-check"><input id="setting-motion" type="checkbox"><span>Reduce motion<small>Keep transitions still. Your device’s reduced-motion preference is always respected.</small></span></label>
+     <label class="check setting-check"><input id="setting-compact" type="checkbox"><span>Compact spacing<small>Bring controls and cards closer together.</small></span></label>
+    </section>
+    <section class="panel settings-card" id="browsing"><div class="settings-card-heading"><span class="step-number">02</span><div><h2>Choose your starting point</h2><p>A useful default, with room to change your mind.</p></div></div><label for="setting-region">Preferred region</label><select id="setting-region"><option value="">Automatic suggestion</option></select><p class="field-help">You can change the region before opening any browser session.</p><p id="settings-routing" class="settings-note"></p></section>
+    <section class="panel settings-card" id="destinations"><div class="settings-card-heading"><span class="step-number">03</span><div><h2>Your launchpad</h2><p>Keep up to eight website and region combinations ready to use.</p></div></div><div id="destination-editor"></div><button class="secondary-button" id="add-destination" type="button">+ Add a destination</button><p class="field-help">Saved destinations appear on your Browser page. Selecting one prepares the form; you choose when to start the session.</p></section>
+    <div class="settings-actions"><button id="save-settings" type="submit">Save changes</button><button id="reset-settings" class="secondary-button" type="button">Restore defaults</button><span id="settings-save-note" class="subtle">Changes are saved when you select Save changes.</span></div>
+   </fieldset>
+  </form>
+  <section class="panel settings-card settings-account" id="settings-account"><h2>Account at a glance</h2><dl id="settings-account-details"></dl><a class="button-link" href="/account">View account and access</a><p class="field-help">Plan allowances and regional routing are managed by your administrator.</p></section>
+ </div>
+</main>
+<footer class="site-footer"><span>Global Browser</span><a href="/browser">Back to your browser</a></footer>
+</body></html>

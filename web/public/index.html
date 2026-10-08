@@ -12,8 +12,8 @@
 <body class="browser-page">
   <header class="site-header">
     <a class="brand" href="/" aria-label="Global Browser home"><span class="brand-icon" aria-hidden="true">◎</span> global<span class="brand-light">browser</span></a>
-    <label for="theme">Theme<select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><nav id="public-nav" aria-label="Public"><a href="/">Home</a><a href="/pricing">Pricing</a><a href="/signup">Sign Up</a><a href="/login">Login</a></nav>
-    <nav id="account-nav" hidden aria-label="Account"><a href="/browser">Browser</a><a href="/account">My Account</a><a href="/notifications">Notifications <span id="unread-count" class="status-badge" hidden></span></a><a href="/pricing">Pricing</a><span id="account-email" class="subtle"></span> <a id="admin-link" href="/admin" hidden>Admin</a> <button id="logout-button" type="button">Logout</button></nav>
+    <nav id="public-nav" aria-label="Public"><a href="/">Home</a><a href="/pricing">Pricing</a><a href="/signup">Sign Up</a><a href="/login">Login</a></nav>
+    <nav id="account-nav" hidden aria-label="Account"><a href="/browser">Browser</a><a href="/account">My Account</a><a href="/notifications">Notifications <span id="unread-count" class="status-badge" hidden></span></a><a href="/pricing">Pricing</a><a href="/settings">Settings</a><span id="account-email" class="subtle"></span> <a id="admin-link" href="/admin" hidden>Admin</a> <button id="logout-button" type="button">Logout</button></nav>
   </header>
   <main>
     <div id="access-banner" class="access-banner" role="status" hidden></div>
@@ -23,6 +23,8 @@
       <p class="intro-copy">Choose a destination. Start a session. Explore public websites through an isolated remote browser.</p>
       <div class="phase-note"><span class="phase-badge">MVP</span><p>Loading routing status…</p></div>
     </section>
+
+    <section id="launchpad" class="launchpad panel" hidden aria-labelledby="launchpad-heading"><div class="toolbar"><div><p class="eyebrow">YOUR PLACES, READY TO GO</p><h2 id="launchpad-heading">Your launchpad</h2></div><a href="/settings#destinations">Manage destinations</a></div><div id="launchpad-destinations" class="launchpad-grid"></div></section>
 
     <div class="browser-workspace">
     <section class="workspace" aria-label="Region and session settings">
@@ -81,6 +83,8 @@
           <button id="browser-back" type="button" aria-label="Back" title="Back">←</button>
           <button id="browser-forward" type="button" aria-label="Forward" title="Forward">→</button>
           <button id="browser-reload" type="button" aria-label="Reload" title="Reload">↻</button>
+          <button id="browser-tab-next" type="button" title="Switch between pages opened by this website" disabled>Tabs (1)</button>
+          <button id="browser-tab-close" type="button" title="Close the current popup and return to another tab" disabled>Close tab</button>
           <label class="visually-hidden" for="browser-url">Browser address</label>
           <input id="browser-url" type="url" required maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://example.com">
           <button type="submit">Go</button>
@@ -89,6 +93,7 @@
       <div class="screen-wrap"><canvas id="browser-screen" width="1280" height="800" tabindex="0" aria-label="Remote browser display. Click to interact; press Escape to release keyboard focus."></canvas></div>
       <div class="browser-footer"><p id="browser-status" role="status" aria-live="polite">Connecting…</p><span id="browser-expires" class="subtle"></span><button id="end-session" type="button">End session</button></div>
       <p class="viewer-note">Loading routing status… Click the display to type; Escape returns keyboard focus.</p>
+      <details class="browser-diagnostics"><summary>Site compatibility diagnostics</summary><p class="subtle">Recent browser and website errors. Request contents, passwords and cookies are excluded. A website may reject a proxy even when its country is verified.</p><ul id="browser-diagnostics"><li>No errors reported in this tab.</li></ul></details>
     </section>
     </div>
 

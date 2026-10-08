@@ -45,11 +45,11 @@ func NewLocal(validator *security.Validator, chrome string, navigationTimeout ti
 	}
 	sandbox, err := exec.LookPath("bwrap")
 	if err != nil {
-		return nil, ErrLaunch
+		return nil, launchError("BWRAP_NOT_FOUND")
 	}
 	chrome, err = ResolveChromium(chrome)
 	if err != nil {
-		return nil, err
+		return nil, launchError("BROWSER_BINARY_NOT_FOUND")
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -69,7 +69,7 @@ func (l *Local) Open(ctx context.Context, request browser.Request) (browser.Hand
 	}
 	dir, err := os.MkdirTemp("", "global-browser-")
 	if err != nil {
-		return nil, err
+		return nil, launchError("RUNTIME_DIRECTORY_UNWRITABLE")
 	}
 	life, cancel := context.WithCancel(ctx)
 	proxy, err := egress.StartWithTimeout(life, filepath.Join(dir, "egress.sock"), l.validator, route.Dial, l.RequestTimeout)
@@ -91,6 +91,8 @@ func (l *Local) Open(ctx context.Context, request browser.Request) (browser.Hand
 	// The worker gets no parent secrets. Browser output may contain visited URLs;
 	// return a stable launch error rather than forwarding it into API logs.
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	output := &launchOutput{}
+	cmd.Stderr = output
 	h := &localHandle{routing: route.Status, dir: dir, cancel: cancel, proxy: proxy, done: make(chan struct{})}
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(dir, "control.sock"))
@@ -98,7 +100,7 @@ func (l *Local) Open(ctx context.Context, request browser.Request) (browser.Hand
 	h.client = &http.Client{Transport: transport, Timeout: l.navigationTimeout + 5*time.Second}
 	if err := cmd.Start(); err != nil {
 		h.cleanup()
-		return nil, ErrLaunch
+		return nil, classifyLaunch(err.Error(), os.Getenv("GLOBAL_BROWSER_SERVICE") == "1")
 	}
 	go func() { _ = cmd.Wait(); close(h.done) }()
 	startup, stop := context.WithTimeout(life, 25*time.Second)
@@ -113,16 +115,20 @@ func (l *Local) Open(ctx context.Context, request browser.Request) (browser.Hand
 		select {
 		case <-h.done:
 			_ = h.Close()
-			return nil, ErrLaunch
+			return nil, output.diagnosis()
 		case <-startup.Done():
 			_ = h.Close()
-			return nil, ErrLaunch
+			return nil, output.diagnosis()
 		case <-ticker.C:
 		}
 	}
-	if err := h.Control(ctx, browser.Command{Type: "navigate", URL: request.URL}); err != nil && (!errors.Is(err, ErrNavigation) || ctx.Err() != nil) {
-		_ = h.Close()
-		return nil, err
+	// Empty URL is internal-only for the offline runtime self-test. API URL
+	// validation still rejects empty destinations before reaching the worker.
+	if request.URL != "" {
+		if err := h.Control(ctx, browser.Command{Type: "navigate", URL: request.URL}); err != nil && (!errors.Is(err, ErrNavigation) || ctx.Err() != nil) {
+			_ = h.Close()
+			return nil, err
+		}
 	}
 	return h, nil
 }

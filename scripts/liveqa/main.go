@@ -68,7 +68,7 @@ func run() error {
 	cmd := exec.Command("./bin/server")
 	cmd.Stdout = log
 	cmd.Stderr = log
-	overrides := map[string]string{"ACCOUNT_DATA_DIR": dir, "LISTEN_ADDR": addr, "ALLOWED_ORIGINS": base, "BROWSER_PATH": "/opt/google/chrome/chrome", "RATE_LIMIT_PER_MINUTE": "600", "RATE_LIMIT_BURST": "100"}
+	overrides := map[string]string{"ACCOUNT_DATA_DIR": dir, "LISTEN_ADDR": addr, "ALLOWED_ORIGINS": base, "RATE_LIMIT_PER_MINUTE": "600", "RATE_LIMIT_BURST": "100"}
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		if _, ok := overrides[key]; !ok {

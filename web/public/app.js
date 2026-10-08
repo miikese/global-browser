@@ -1,6 +1,6 @@
 import { suggestRegion } from "/country.js";
 import { Viewer } from "/viewer.js";
-import { request as requestJSON, header, banner } from "/shared.js";
+import { request as requestJSON, header, banner, element, defaultPreferences, loadPreferences } from "/shared.js";
 
 const form = document.querySelector("#session-form");
 const fields = document.querySelector("#session-fields");
@@ -11,6 +11,7 @@ const panel = document.querySelector("#session-panel");
 const details = document.querySelector("#session-details");
 let regions = [];
 let currentUser = null;
+let preferences = defaultPreferences();
 const loginForm = document.querySelector('#login-form');
 function showUser(user) {
   currentUser = user;
@@ -21,12 +22,38 @@ function showUser(user) {
   document.querySelector('#account-email').textContent = user ? `${user.email} · ${user.role}` : '';
   document.querySelector('#admin-link').hidden = !user || !['ADMIN', 'SUPER_ADMIN'].includes(user.role);
   fields.disabled = !user || Boolean(viewer.session);
+  if (!user) { preferences = defaultPreferences(); document.querySelector('#launchpad').hidden = true; }
 }
 const viewer = new Viewer(requestJSON, (message) => {
   fields.disabled = !currentUser;
   details.hidden = true;
   setStatus("Closed", "Your session has ended", message);
+  renderLaunchpad();
 });
+
+function renderLaunchpad() {
+  const root = document.querySelector('#launchpad-destinations');
+  root.replaceChildren(); document.querySelector('#launchpad').hidden = !currentUser;
+  if (!preferences.destinations.length) {
+    root.append(element('p', 'Save the websites and regions you use often in Settings. They’ll be ready here next time.', 'empty-state'));
+    return;
+  }
+  for (const destination of preferences.destinations) {
+    const code = destination.region || preferences.default_region;
+    const region = regions.find(entry => entry.code === code && entry.enabled);
+    const card = element('article', null, 'launchpad-card');
+    card.append(element('span', code ? region?.name || 'Region unavailable' : 'Automatic region', 'subtle'), element('h3', destination.name), element('p', new URL(destination.url).hostname));
+    const use = element('button', 'Use destination', 'secondary-button'); use.type = 'button';
+    use.disabled = Boolean(viewer.session) || Boolean(code && !region);
+    use.addEventListener('click', () => {
+      if (!currentUser || fields.disabled || viewer.session) return;
+      document.querySelector('#url').value = destination.url;
+      if (code) regionSelect.value = code;
+      countryHint.textContent = code ? 'Saved region selected. Routing is verified when your session starts.' : 'Using your current region selection.';
+      document.querySelector('#url').focus(); form.scrollIntoView({block:'center'});
+    }); card.append(use); root.append(card);
+  }
+}
 
 function showSession(session) {
   document.querySelector("#url").value = session.url;
@@ -79,9 +106,17 @@ async function initialize() {
       showUser(account.user);
       const detail = await requestJSON("/api/account");
       header(account.user, detail.unread_count); banner(detail);
+      try {
+        preferences = await loadPreferences();
+        if (regions.some(region => region.enabled && region.code === preferences.default_region)) {
+          regionSelect.value = preferences.default_region;
+          countryHint.textContent = 'Your preferred region. You can change it before starting.';
+        }
+      } catch (error) { countryHint.textContent = `Preferences could not load: ${error.message}`; }
       await viewer.restore();
       if (viewer.session) showSession(viewer.session);
       fields.disabled = Boolean(viewer.session);
+      renderLaunchpad();
     } catch (error) {
       showUser(null);
       if (error.status !== 401) document.querySelector('#login-status').textContent = error.message;
@@ -113,6 +148,7 @@ form.addEventListener("submit", async (event) => {
     // Destination content is streamed as pixels; it never runs inside this page.
     showSession(session);
     viewer.start(session);
+    renderLaunchpad();
     const account = await requestJSON("/api/account"); header(currentUser, account.unread_count); banner(account);
   } catch (error) {
     setStatus("Unable to create", "Let’s check that destination", error.message, true);
@@ -149,9 +185,3 @@ document.querySelector('#logout-button').addEventListener('click', async () => {
 });
 
 initialize();
-
-const theme = document.querySelector('#theme');
-try { theme.value = localStorage.getItem('global-browser-theme') || 'system'; } catch {}
-function applyTheme() { document.documentElement.dataset.theme = theme.value; }
-theme.addEventListener('change', () => { applyTheme(); try { localStorage.setItem('global-browser-theme', theme.value); } catch {} });
-applyTheme();

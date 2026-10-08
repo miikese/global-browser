@@ -15,6 +15,7 @@ func Handler() http.Handler {
 		"/signup": "pages.html", "/login": "pages.html", "/pricing": "pages.html", "/account": "pages.html", "/notifications": "pages.html", "/pages.js": "pages.js", "/shared.js": "shared.js",
 		"/styles.css": "styles.css", "/app.js": "app.js", "/country.js": "country.js", "/viewer.js": "viewer.js",
 		"/admin": "admin.html", "/admin.html": "admin.html", "/admin.js": "admin.js",
+		"/settings": "settings.html", "/settings.js": "settings.js",
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, ok := files[r.URL.Path]
@@ -33,7 +34,7 @@ func Handler() http.Handler {
 			return
 		}
 		switch name {
-		case "index.html", "admin.html", "pages.html":
+		case "index.html", "admin.html", "pages.html", "settings.html":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		case "styles.css":
 			w.Header().Set("Content-Type", "text/css; charset=utf-8")

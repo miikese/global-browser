@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 import os
 import sys
-from webshare_env import ROOT, environment
+from webshare_env import ROOT, runtime_environment
 
 try:
-    env = environment()
+    env = runtime_environment()
     if not (ROOT / '.env').exists():
         print('No .env file; using exported settings and application defaults.', flush=True)
     if env.get('ROUTING_MODE', 'local') == 'webshare':

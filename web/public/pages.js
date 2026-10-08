@@ -1,4 +1,4 @@
-import {request, money, date, element, header, banner} from '/shared.js';
+import {request, money, date, element, header, banner, loadPreferences} from '/shared.js';
 let user = null;
 let currency = 'NGN';
 let pricing = null;
@@ -62,6 +62,7 @@ document.querySelector('#logout-button').addEventListener('click', async () => {
 document.querySelector('#mark-all-read').addEventListener('click', async event => { event.target.disabled = true; try { await request('/api/notifications/read-all',{method:'POST'}); await loadNotifications(); } catch(error) { status.textContent = error.message; event.target.disabled = false; } });
 async function initialize() {
   try { user = (await request('/api/auth/me')).user; } catch(error) { if (error.status !== 401) throw error; } header(user);
+  if (user) { try { currency = (await loadPreferences()).currency; } catch (error) { status.textContent = `Preferences could not load: ${error.message}`; } }
   const page = location.pathname.slice(1); document.title = `Global Browser · ${page === 'signup' ? 'Sign Up' : page[0].toUpperCase()+page.slice(1)}`; document.querySelector(`#${page}-page`).hidden = false;
   if (page === 'pricing') { pricing = await request('/api/pricing'); renderPricing(); }
   if (page === 'account') await loadAccount();

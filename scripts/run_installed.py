@@ -2,19 +2,18 @@
 """Run the compiled server with the existing private .env infrastructure values."""
 import os
 import sys
-from pathlib import Path
-from webshare_env import ROOT, environment
+from webshare_env import ROOT, runtime_environment
 
 try:
-    env = environment()
+    if sys.argv[1:] not in ([], ['--browser-self-test'], ['--health-check']):
+        raise ValueError('Unsupported runtime command')
+    env = runtime_environment(service=True)
     binary = ROOT / 'bin' / 'server'
     if not binary.is_file():
         print('Build first: go build -o bin/server ./cmd/server', file=sys.stderr)
         sys.exit(1)
-    if not env.get('BROWSER_PATH') and Path('/opt/google/chrome/chrome').is_file():
-        env['BROWSER_PATH'] = '/opt/google/chrome/chrome'
     os.chdir(ROOT)
-    os.execve(binary, [str(binary)], env)
+    os.execve(binary, [str(binary), *sys.argv[1:]], env)
 except (ValueError, OSError):
     print('Unable to load local configuration or run the server.', file=sys.stderr)
     sys.exit(1)

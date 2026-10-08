@@ -99,7 +99,7 @@ The frontend chooses WSS from the HTTPS page's origin and WS in local HTTP devel
 For a native same-host `cloudflared` process forwarding to `http://127.0.0.1:8080`, set these values in the ignored local `.env` and restart with `./scripts/run-local.sh`:
 
 ```dotenv
-ALLOWED_ORIGINS=https://resolutions-chronicle-horses-specifics.trycloudflare.com
+ALLOWED_ORIGINS=https://YOUR-EXACT-TUNNEL-HOST.trycloudflare.com
 TRUSTED_PROXY_CIDRS=127.0.0.1/32
 ```
 
@@ -144,3 +144,10 @@ Before exposing the server:
 6. Check four-session capacity, expiry, failed-site recovery and active-session SIGTERM; configure process supervision, logs and image updates.
 
 A server/provider, TLS, access policy, real proxy configuration and an on-host Docker/runtime test remain operator actions. Do not label live routing verified until those tests pass.
+
+
+## Runtime preflight
+
+Use `./scripts/browser-self-test.sh` before starting the service, and repeat it in the target runtime environment. Foreground and background launchers share configuration and native executable selection. `.env.production.example` is an infrastructure reference with empty proxy credentials; prices and access durations remain in the database.
+
+The Docker image uses `/app/server --health-check` for loopback liveness without curl or credentials. An ARM64 cross-build verifies Go compilation only; test the installed ARM64 Chromium, bubblewrap, persistent data, reverse-proxy WebSockets and country routes on the eventual host before deployment. No cloud resources have been purchased or deployed.

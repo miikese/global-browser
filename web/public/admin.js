@@ -1,4 +1,4 @@
-import {request as api, money, decimal, minorUnits, date, element} from '/shared.js';
+import {request as api, money, decimal, minorUnits, date, element, loadPreferences} from '/shared.js';
 let actor, settings, users = [], plans = [], selectedID = '', editingPlan = '';
 const status = document.querySelector('#admin-status');
 const input = id => document.querySelector(`#${id}`);
@@ -61,6 +61,7 @@ function renderPlans() {
 }
 async function refresh() {
   actor = (await request('/api/auth/me')).user;
+  await loadPreferences();
   if (!['ADMIN','SUPER_ADMIN'].includes(actor.role)) { location.assign('/account'); return; }
   input('admin-account').textContent = `${actor.email} · ${actor.role}`; input('new-admin-role').disabled = actor.role !== 'SUPER_ADMIN';
   const [accounts,sessions,system,overview,planData,configuration,audit] = await Promise.all([request('/api/admin/users'),request('/api/admin/sessions'),request('/api/admin/system'),request('/api/admin/overview'),request('/api/admin/plans'),request('/api/admin/settings'),request('/api/admin/audit')]);

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -48,6 +49,10 @@ func (a *API) protect(next http.HandlerFunc, admin bool) http.HandlerFunc {
 	}
 }
 func (a *API) decodeObject(w http.ResponseWriter, r *http.Request, value any) bool {
+	return a.decodeObjectLimit(w, r, value, 4096)
+}
+
+func (a *API) decodeObjectLimit(w http.ResponseWriter, r *http.Request, value any, limit int64) bool {
 	if !a.originAllowed(r, false) {
 		writeError(w, 403, "origin_denied", "cross-origin requests are not allowed")
 		return false
@@ -57,7 +62,7 @@ func (a *API) decodeObject(w http.ResponseWriter, r *http.Request, value any) bo
 		writeError(w, 415, "invalid_content_type", "use Content-Type: application/json")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	defer r.Body.Close()
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -68,7 +73,7 @@ func (a *API) decodeObject(w http.ResponseWriter, r *http.Request, value any) bo
 	if err != nil {
 		var large *http.MaxBytesError
 		if errors.As(err, &large) {
-			writeError(w, 413, "body_too_large", "request body must not exceed 4096 bytes")
+			writeError(w, 413, "body_too_large", fmt.Sprintf("request body must not exceed %d bytes", limit))
 		} else {
 			writeError(w, 400, "invalid_json", "send one JSON object with the expected fields")
 		}
@@ -252,7 +257,7 @@ func (a *API) static(next http.Handler) http.Handler {
 			a.protect(next.ServeHTTP, true)(w, r)
 			return
 		}
-		if r.URL.Path == "/account" || r.URL.Path == "/notifications" {
+		if r.URL.Path == "/account" || r.URL.Path == "/notifications" || r.URL.Path == "/settings" {
 			if c, err := r.Cookie(authCookie); err != nil {
 				http.Redirect(w, r, "/login", http.StatusSeeOther)
 				return

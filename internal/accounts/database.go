@@ -124,6 +124,16 @@ func (s *Store) openDatabase() error {
 				return ErrStorage
 			}
 		}
+		preferencesSchema, err := migrations.ReadFile("migrations/002_preferences.sql")
+		if err != nil {
+			return ErrStorage
+		}
+		if _, err = tx.Exec(string(preferencesSchema)); err != nil {
+			return ErrStorage
+		}
+		if _, err = tx.Exec("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(2,?)", stamp(time.Now())); err != nil {
+			return ErrStorage
+		}
 		if err = tx.Commit(); err != nil {
 			return ErrStorage
 		}

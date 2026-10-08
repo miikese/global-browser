@@ -69,6 +69,8 @@ func New(registry *regions.Registry, service *sessions.Service, defaultRegion st
 	mux.HandleFunc("POST /api/auth/login", a.login)
 	mux.HandleFunc("GET /api/pricing", a.pricing)
 	mux.HandleFunc("GET /api/account", a.protect(a.account, false))
+	mux.HandleFunc("GET /api/preferences", a.protect(a.preferences, false))
+	mux.HandleFunc("PUT /api/preferences", a.protect(a.savePreferences, false))
 	mux.HandleFunc("GET /api/notifications", a.protect(a.notifications, false))
 	mux.HandleFunc("POST /api/notifications/read-all", a.protect(a.readNotification, false))
 	mux.HandleFunc("POST /api/notifications/{id}/read", a.protect(a.readNotification, false))
@@ -208,7 +210,12 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, sessions.ErrCapacity):
 		writeError(w, http.StatusTooManyRequests, "session_limit", err.Error())
 	case errors.Is(err, worker.ErrLaunch):
-		writeError(w, http.StatusServiceUnavailable, "CHROMIUM_LAUNCH_FAILED", err.Error())
+		var launch *worker.LaunchError
+		if errors.As(err, &launch) {
+			writeError(w, http.StatusServiceUnavailable, launch.Code, launch.Message)
+		} else {
+			writeError(w, http.StatusServiceUnavailable, "BROWSER_LAUNCH_FAILED", "Isolated Chromium could not start. Run the browser self-test.")
+		}
 	case errors.Is(err, worker.ErrNavigation):
 		code, message := commandFailure(err)
 		writeError(w, http.StatusUnprocessableEntity, code, message)

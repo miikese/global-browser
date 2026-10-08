@@ -23,6 +23,34 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--health-check" {
+		address := os.Getenv("LISTEN_ADDR")
+		if address == "" {
+			address = "127.0.0.1:8080"
+		}
+		if err := healthCheck(address); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--browser-self-test" {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		failed := false
+		for _, check := range worker.SelfTest(ctx, os.Getenv("BROWSER_PATH")) {
+			fmt.Printf("%s: %s", check.Name, check.Status)
+			if check.Code != "" {
+				fmt.Printf(" — %s", check.Code)
+			}
+			fmt.Println()
+			failed = failed || check.Status != "PASS"
+		}
+		if failed {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--browser-worker" {
 		if len(os.Args) != 4 {
 			os.Exit(2)

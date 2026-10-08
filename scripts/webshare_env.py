@@ -69,6 +69,16 @@ def environment():
     return {**read_env(), **os.environ}
 
 
+def runtime_environment(service=False):
+    """One browser/config selection policy for foreground and user services."""
+    values = environment()
+    if not values.get('BROWSER_PATH') and Path('/usr/bin/google-chrome').is_file():
+        values['BROWSER_PATH'] = '/usr/bin/google-chrome'
+    if service:
+        values['GLOBAL_BROWSER_SERVICE'] = '1'
+    return values
+
+
 def valid_proxy(value):
     try:
         u = urlsplit(value)

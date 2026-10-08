@@ -21,11 +21,23 @@ type Handle interface {
 }
 
 type State struct {
-	URL       string `json:"url"`
-	Title     string `json:"title"`
-	Loading   bool   `json:"loading"`
-	Error     string `json:"error,omitempty"`
-	ErrorCode string `json:"error_code,omitempty"`
+	URL         string       `json:"url"`
+	Title       string       `json:"title"`
+	Loading     bool         `json:"loading"`
+	Error       string       `json:"error,omitempty"`
+	ErrorCode   string       `json:"error_code,omitempty"`
+	TabCount    int          `json:"tab_count,omitempty"`
+	CanCloseTab bool         `json:"can_close_tab,omitempty"`
+	Notice      string       `json:"notice,omitempty"`
+	Diagnostics []Diagnostic `json:"diagnostics,omitempty"`
+}
+
+// Diagnostics deliberately omit URLs, query strings, request/response bodies,
+// console text, cookies and credentials. They are ephemeral and bounded.
+type Diagnostic struct {
+	Category string `json:"category"`
+	Resource string `json:"resource"`
+	Status   int    `json:"status,omitempty"`
 }
 type Frame struct {
 	Image []byte `json:"image"`
@@ -68,7 +80,7 @@ func (c Command) Validate() error {
 		if len(c.URL) == 0 || len(c.URL) > 2048 {
 			return ErrCommand
 		}
-	case "back", "forward", "reload":
+	case "back", "forward", "reload", "tab_next", "tab_close":
 	case "mousemove", "mousedown", "mouseup", "scroll":
 		if !finite(c.X) || !finite(c.Y) || c.X < 0 || c.X >= Width || c.Y < 0 || c.Y >= Height || !finite(c.DeltaX) || !finite(c.DeltaY) || math.Abs(c.DeltaX) > 2000 || math.Abs(c.DeltaY) > 2000 {
 			return ErrCommand

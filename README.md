@@ -26,6 +26,16 @@ USER controls only their own sessions. SUPER_ADMIN bypasses ordinary application
 
 `/notifications` shows private in-app updates and unread counts, with mark-read and mark-all-read actions. Expiry processing runs at startup and every minute. Default reminders are 3 days, 1 day and expiration; administrators configure intervals and expiry notifications. Unique reminder keys prevent duplicates across restarts. A non-intrusive browser/account banner links to plans when access is expiring or expired. IN_APP is implemented; EMAIL_READY is reserved for future delivery, and no external email service is required.
 
+## Personal settings and saved destinations
+
+Open **Settings** from the signed-in navigation, or visit `/settings`. Choose a light, dark or device theme; comfortable or compact spacing; reduced motion; a preferred enabled region; and NGN or USD pricing. Theme and spacing preview immediately. Select **Save changes** to persist your choices to your account. **Restore defaults** updates the form first, so you can review before saving.
+
+The **Launchpad** keeps up to eight named website/region combinations. Add or remove them in Settings → Saved destinations. On the Browser page, **Use destination** prepares the URL and region; **Open Browser** starts the session when you are ready. Preparation does not consume a session. Every launch retains the existing authentication, access, quota, region verification and destination checks. Account preferences cannot change plans or infrastructure settings.
+
+Preferences and destinations are private to the signed-in account and persist in SQLite across server restarts. A transactional second migration adds `user_preferences` without changing existing accounts, password hashes, plans or subscriptions. Only the visual theme is cached in local browser storage; destination lists are fetched from the authenticated API. Device reduced-motion preferences remain respected.
+
+If login reports incorrect credentials on a fresh checkout, create the owner with `./scripts/create-owner.sh` in your terminal. An empty database has no default administrator or bundled password. Use the owner email you selected, then open `/login`; owner setup preserves other accounts and existing business data.
+
 ## Database and payment architecture
 
 `ACCOUNT_DATA_DIR/global-browser.sqlite` stores users, plans, subscriptions, payments, notifications, system_settings, usage_records and admin_audit_logs, plus schema_migrations and payment_events. The database and lock files are private; the directory is mode 0700 and database mode 0600. [Migration 001](internal/accounts/migrations/001_business.sql) runs transactionally on startup and imports existing `accounts.json` users, IDs, bcrypt hashes, roles and totals once. The original JSON is retained as a private recovery copy and is no longer authoritative. Back up the complete private data directory while the server is stopped; do not replace a live SQLite file with an old JSON copy.
@@ -76,7 +86,7 @@ LISTEN_ADDR=127.0.0.1:8081 go run ./cmd/server
 To select the installed executable explicitly:
 
 ```sh
-BROWSER_PATH=/opt/google/chrome/chrome go run ./cmd/server
+BROWSER_PATH=/usr/bin/google-chrome go run ./cmd/server
 ```
 
 The executable and its runtime files must be installed under `/usr` or `/opt`. Automatic detection prefers native Google Chrome, then native Chromium. Standard Chrome/Chromium launcher paths are resolved to their native executable, and the worker and browser smoke tests use the same selection policy. Snap launchers and custom shell wrappers are rejected. Sandbox or browser startup failures fail closed; the application never retries without isolation or disables Chromium's sandbox.
@@ -180,6 +190,7 @@ The viewer receives 1280×800 JPEG frames, at up to four frames per second. It a
 | `POST /api/auth/signup` | Email, password and confirm_password; always USER |
 | `GET /api/pricing` | Database-configured free offer and enabled plans |
 | `GET /api/account` | Current account, access, allowances and private notifications |
+| `GET, PUT /api/preferences` | Own appearance, launch defaults, pricing currency and saved destinations; writes require CSRF |
 | `GET /api/notifications` | Current user notifications and unread count |
 | `POST /api/notifications/{id}/read`, `POST /api/notifications/read-all` | User-scoped read actions |
 | `POST /api/auth/login` | Email/password JSON; issues the protected login cookie |
@@ -224,7 +235,7 @@ The Phase 1 policy remains: only unambiguous HTTP/HTTPS URLs on their standard p
 
 Every outbound TCP connection repeats that policy, then dials the exact validated IP rather than resolving the hostname again. A public answer during initial validation cannot authorize a later private DNS answer. HTTP redirects are passed back to Chromium, which makes a new request through the same checked path. HTTPS uses a CONNECT tunnel without decrypting TLS or disabling certificate verification. Page resources and WSS connections use this same network exit.
 
-The browser has no external network interface or host loopback access. This prevents direct networking, WebRTC, QUIC, or a proxy bypass from reaching private services. Chromium's implicit localhost proxy bypass is removed, and only the local relay is exempted from browser DNS suppression. The egress service itself listens on a private Unix socket, not a public proxy port. The browser gets no host home directory, environment secrets, or other sessions' files. Its filesystem is minimal, with read-only runtime files and a temporary writable profile. Downloads are denied; new tabs are closed and dialogs dismissed. Browser crashes, process death, timeout, abandonment and server shutdown release sessions.
+The browser has no external network interface or host loopback access. This prevents direct networking, WebRTC, QUIC, or a proxy bypass from reaching private services. Chromium's implicit localhost proxy bypass is removed, and only the local relay is exempted from browser DNS suppression. The egress service itself listens on a private Unix socket, not a public proxy port. The browser gets no host home directory, environment secrets, or other sessions' files. Its filesystem is minimal, with read-only runtime files and a temporary writable profile. Downloads are denied; up to four pages share a session, while downloads are denied and dialogs dismissed. Browser crashes, process death, timeout, abandonment and server shutdown release sessions.
 
 This is a local development implementation, not a hardened public browser hosting service. Keep the Go listener private behind the configured reverse proxy. For production, use HTTPS and trusted-peer configuration in [the deployment guide](docs/deployment.md); verify the sandbox on the selected host before exposing it. It does not provide CAPTCHA/anti-bot evasion, fingerprint evasion, DRM bypasses, credential interception or website-security bypasses.
 
@@ -265,7 +276,7 @@ The default suite uses deterministic mock workers and DNS; it does not launch Ch
 With the application running, an opt-in real-browser smoke check is:
 
 ```sh
-BROWSER_PATH=/opt/google/chrome/chrome go run ./scripts/smoke http://127.0.0.1:8080
+BROWSER_PATH=/usr/bin/google-chrome go run ./scripts/smoke http://127.0.0.1:8080
 ```
 
 It launches a temporary frontend browser, creates a real worker session, checks the live display, rejects a private URL, reloads the frontend to reconnect, and ends the session. It contacts `example.com`, `example.org`, and an HTML interaction fixture served by `httpbin.org`, and saves a local screenshot to `/tmp/global-browser-smoke.png`. Use a native Chromium executable for `BROWSER_PATH` on Debian. The check needs enough memory for the frontend browser and worker together.
@@ -274,7 +285,7 @@ Append `--public-only` to check the two public HTTPS pages without depending on 
 
 ## Limits
 
-The display is a low-frame-rate image stream, not video/audio streaming. There is one page per session; no tabs, downloads, uploads, clipboard readback, persistent profiles, extensions or media capture. Plain `ws://` website upgrades are blocked; `wss://` can use the TLS tunnel. Headless-incompatible sites, unsupported URL ports, certificate errors, sites requiring popups, and some browser keyboard shortcuts will not work. Large pasted text is limited. There is no semantic remote DOM for screen readers, full IME/mobile keyboard support, or guaranteed compatibility with every website.
+The display is a low-frame-rate image stream, not video/audio streaming. Up to four pages share each session. Website popups remain visible in the viewer; use Tabs to switch and Close tab to close a popup. The initial tab stays open until End session. Downloads, uploads, clipboard readback, persistent profiles, extensions and media capture are unsupported. Both `ws://` (port 80) and `wss://` (port 443) traverse the same validated egress route. Headless-incompatible sites, unsupported URL ports, certificate errors, and some browser keyboard shortcuts will not work. Large pasted text is limited. There is no semantic remote DOM for screen readers, full IME/mobile keyboard support, or guaranteed compatibility with every website.
 
 Browser and login sessions disappear on restart; account and business records persist. Datacenter proxy IPs may be rejected by some websites. Geographic egress does not guarantee every website accepts the connection. Cloudflare Quick Tunnel is for testing and its URLs are temporary. Actual payment processing is not implemented yet. Cleanup of the browser/profile is enforced by the namespace process lifetime, including parent death. A hard crash may leave an empty private host IPC directory under `/tmp`; normal shutdown removes it. Health reports server liveness, not a completed browser launch. CPU/memory quotas per individual session, persistent observability and horizontal scaling are future work.
 
@@ -311,7 +322,7 @@ Enter credentials only in your own terminal. The setup helper hides the password
 
 `REGION=JP ./scripts/test-proxy.sh` tests one country; omitting `REGION` tests only the five active MVP countries and reports missing entries. Its states are `VERIFIED`, `MISMATCH`, `AUTH_FAILED`, `CONNECTION_FAILED`, and `UNCONFIGURED`. The diagnostic uses CONNECT, requires a public IP and matching country, refuses redirects, ignores curl configuration files and direct-connect exclusions, and passes credentials through stdin rather than process arguments. Diagnostic success is preliminary: actual browser sessions independently verify the same IP-pinned route used by Chromium before navigating. They display selected region, routing mode, observed IP/country, verification, state, and countdown.
 
-With the Webshare server running, `python3 scripts/check-webshare.py` creates and ends an actual Chromium session for every configured enabled country, checks verified routing metadata, confirms unconfigured countries fail closed, and tests unsafe destinations. It refuses a local-mode preview. Use `BROWSER_PATH=/opt/google/chrome/chrome go run ./scripts/smoke` separately to exercise the existing frontend controls with its selected region configured.
+With the Webshare server running, `python3 scripts/check-webshare.py` creates and ends an actual Chromium session for every configured enabled country, checks verified routing metadata, confirms unconfigured countries fail closed, and tests unsafe destinations. It refuses a local-mode preview. Use `BROWSER_PATH=/usr/bin/google-chrome go run ./scripts/smoke` separately to exercise the existing frontend controls with its selected region configured.
 
 HTTP 407 means `PROXY_AUTH_FAILED`, never a verified route. Check that the username/password are the current **Direct proxy credentials**, the endpoint belongs to your allocated list, and values have no accidental whitespace or line breaks. Rerun the setup helper locally to correct them. Do not paste credentials into logs or chat. Other configured countries can still be tested when one fails. An absent country endpoint produces “geographic routing for this region is not configured,” with no local fallback. The server refuses startup when Webshare credentials or all endpoints are missing; run the setup helper first.
 
@@ -358,7 +369,7 @@ Start the current application using its supported script, with the configured li
 ```sh
 ./scripts/run-local.sh
 # In a second terminal:
-GOMAXPROCS=2 GOMEMLIMIT=256MiB BROWSER_PATH=/opt/google/chrome/chrome go run ./scripts/smoke http://127.0.0.1:8080 --public-only
+GOMAXPROCS=2 GOMEMLIMIT=256MiB BROWSER_PATH=/usr/bin/google-chrome go run ./scripts/smoke http://127.0.0.1:8080 --public-only
 python3 scripts/check-local.py http://127.0.0.1:8080
 ```
 
@@ -373,7 +384,7 @@ python3 scripts/check-local.py http://127.0.0.1:8081 --timeout-check
 The optional Linux integration checks use real Chromium and the existing viewer with controlled pages for reliable click/type/scroll, timeout, blocked-site recovery and cleanup checks:
 
 ```sh
-GLOBAL_BROWSER_INTEGRATION=1 BROWSER_PATH=/opt/google/chrome/chrome go test -p 1 -v ./internal/worker ./internal/api -timeout 4m
+GLOBAL_BROWSER_INTEGRATION=1 BROWSER_PATH=/usr/bin/google-chrome go test -p 1 -v ./internal/worker ./internal/api -timeout 4m
 ```
 
 These controlled-page checks do not certify Webshare routing. Adding future regions requires separate authorization, a configured country proxy and an observed matching country; this MVP keeps every other registry entry disabled.
@@ -394,3 +405,56 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
 
 Cloudflare Quick Tunnel URLs change when a tunnel restarts. Keep its current **exact** HTTPS origin in ALLOWED_ORIGINS and trust only the actual local proxy peer. Never allow `*.trycloudflare.com` or arbitrary origins. The app's cookie security and CSRF exchange work through that trusted HTTPS path. Follow [the deployment guide](docs/deployment.md#cloudflare-quick-tunnel); Quick Tunnel is a testing service, not permanent hosting.
+
+
+## Browser self-test and compatibility diagnostics
+
+From the project root, run:
+
+```sh
+./scripts/browser-self-test.sh
+```
+
+This loads the same browser configuration as the foreground launcher and user service. It checks the native executable, bubblewrap, namespace creation, writable temporary storage, a real blank-page frame and cleanup. It does not load accounts, authenticate to Webshare or contact a public site. Local native Chrome remains `BROWSER_PATH=/usr/bin/google-chrome`; an explicit configured path is preserved, and ARM64 hosts can select native Debian Chromium.
+
+Startup errors distinguish `BROWSER_BINARY_NOT_FOUND`, `BWRAP_NOT_FOUND`, `USER_NAMESPACE_UNAVAILABLE`, `SANDBOX_PERMISSION_DENIED`, `SERVICE_SANDBOX_RESTRICTION`, `RUNTIME_DIRECTORY_UNWRITABLE` and `BROWSER_LAUNCH_FAILED`. Raw browser stderr is retained only in a bounded private buffer for classification and is never returned to users or logged.
+
+The viewer's Site compatibility diagnostics panel reports bounded, per-tab summaries of JavaScript exceptions, failed requests and HTTP errors. It excludes visited URLs, query strings, console contents, form data, cookies and credentials. A website's HTTP rejection is separate from an inability to connect through a proxy. Diagnostics are ephemeral; they do not bypass CAPTCHA, anti-fraud, proxy/VPN restrictions or geographic access controls.
+
+Controlled Chromium compatibility tests cover form submission, HttpOnly cookies, Secure-cookie enforcement on HTTP, redirects (301/302/303/307/308), local/session storage, XHR/fetch, WebSocket traffic through the configured route, popup/opener behavior and cleanup. They do not claim successful registration on a third-party service or live Webshare country verification.
+
+```sh
+GLOBAL_BROWSER_INTEGRATION=1 BROWSER_PATH=/usr/bin/google-chrome go test -p 1 ./internal/worker ./internal/api -timeout 4m
+```
+
+## Foreground and background use
+
+Both launchers load the same ignored `.env` file and exported environment overrides. No browser path, sandbox flag or Webshare setting needs to change between modes.
+
+```sh
+./scripts/run-local.sh
+./scripts/install-local-service.sh
+systemctl --user start global-browser
+systemctl --user stop global-browser
+systemctl --user restart global-browser
+systemctl --user status global-browser
+```
+
+The service runs as the current normal user. It builds the native binary, loads configuration through the same helper and sets a service-context marker for safe diagnostics. Host restrictions must be resolved through scoped runtime policy; the application never retries without its sandbox.
+
+On this Ubuntu host, the systemd user manager's default AppArmor context denies bubblewrap's loopback initialization, while the interactive execution context permits it. The service preflight reports `SERVICE_SANDBOX_RESTRICTION`. Use the detached user-space launcher from the same shell where foreground mode works:
+
+```sh
+./scripts/background.sh start
+./scripts/background.sh status
+./scripts/background.sh restart
+./scripts/background.sh stop
+```
+
+It inherits the caller's permitted execution context and loads the same configuration. It does not change AppArmor policy, enable extra privileges or disable namespaces. Runtime state and logs are private; stop checks process identity and birth time before sending a graceful signal. This launcher does not provide automatic restart or boot-time startup. Use the systemd service only on a host where its runtime preflight passes.
+
+## Production configuration
+
+[.env.production.example](.env.production.example) documents infrastructure variables without credentials. Business settings remain database/admin controlled. [configs/nginx.conf.template](configs/nginx.conf.template) prepares HTTPS and WebSocket forwarding. No deployment or purchase is performed.
+
+The Docker image includes a native-binary `/app/server --health-check` probe. It checks process liveness only; use the browser self-test and live country checks separately. Linux ARM64 is cross-built for Oracle preparation; a successful cross-build does not prove a live ARM64 browser or Docker sandbox. Docker remains non-root and retains the existing documented namespace requirements. See [the current verification report](docs/recovery-verification.md) for tested results and environment limitations.

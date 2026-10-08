@@ -23,5 +23,6 @@ COPY --from=build /src/configs/regions.json /app/configs/regions.json
 ENV LISTEN_ADDR=0.0.0.0:8080 REGIONS_FILE=/app/configs/regions.json BROWSER_PATH=/usr/lib/chromium/chromium ACCOUNT_DATA_DIR=/home/browser/data
 USER browser
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD ["/app/server", "--health-check"]
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/app/server"]

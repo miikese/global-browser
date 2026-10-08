@@ -54,9 +54,30 @@ export function banner(account) {
   root.append(element('span', e.can_start ? `Your access expires in ${e.days_remaining} day(s). Renew to avoid interruption.` : e.reason));
   const link = element('a', 'View Plans', 'button-link'); link.href = '/pricing'; root.append(link);
 }
-export function theme() {
-  const select = document.querySelector('#theme'); if (!select) return;
-  try { select.value = localStorage.getItem('global-browser-theme') || 'system'; } catch {}
-  const apply = () => { document.documentElement.dataset.theme = select.value; };
-  select.addEventListener('change', () => { apply(); try { localStorage.setItem('global-browser-theme', select.value); } catch {} }); apply();
+export function defaultPreferences() {
+  return {theme:'system', currency:'NGN', default_region:'', reduced_motion:false, compact_mode:false, destinations:[]};
 }
+export function applyPreferences(preferences, remember = false) {
+  document.documentElement.dataset.theme = preferences.theme;
+  document.documentElement.dataset.density = preferences.compact_mode ? 'compact' : 'comfortable';
+  document.documentElement.dataset.motion = preferences.reduced_motion ? 'reduced' : 'system';
+  if (remember) {
+    try { localStorage.setItem('global-browser-theme', preferences.theme); } catch {}
+  }
+}
+export async function loadPreferences() {
+  const preferences = await request('/api/preferences');
+  applyPreferences(preferences, true);
+  return preferences;
+}
+// Only the visual theme is cached on this device; saved destinations stay account-private.
+try {
+  const theme = localStorage.getItem('global-browser-theme');
+  document.documentElement.dataset.theme = ['system','light','dark'].includes(theme) ? theme : 'system';
+} catch { document.documentElement.dataset.theme = 'system'; }
+export function activeNavigation() {
+  for (const link of document.querySelectorAll('.site-header a[href]')) {
+    if (link.getAttribute('href') === location.pathname) link.setAttribute('aria-current', 'page');
+  }
+}
+activeNavigation();

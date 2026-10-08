@@ -18,7 +18,6 @@ import (
 
 	"global-browser/internal/browser"
 
-	cd "github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/fetch"
@@ -26,6 +25,7 @@ import (
 	"github.com/chromedp/cdproto/inspector"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
@@ -43,6 +43,7 @@ func Run(chrome string, navigationTimeout time.Duration) error {
 	go serveBridge(life, bridge)
 	options := []chromedp.ExecAllocatorOption{
 		chromedp.ExecPath(chrome), chromedp.Headless, chromedp.NoFirstRun, chromedp.NoDefaultBrowserCheck,
+		chromedp.UserDataDir("/tmp/profile"),
 		chromedp.Flag("no-sandbox", false), chromedp.Flag("disable-dev-shm-usage", true),
 		chromedp.Flag("disable-background-networking", true), chromedp.Flag("disable-extensions", true),
 		chromedp.Flag("disable-sync", true), chromedp.Flag("disable-quic", true),
@@ -74,16 +75,21 @@ func Run(chrome string, navigationTimeout time.Duration) error {
 	})); err != nil {
 		return err
 	}
-	runtime := &chromium{onCrash: stop, ctx: ctx, timeout: navigationTimeout, mainFrame: mainFrame, state: browser.State{URL: "about:blank"}}
-	chromedp.ListenTarget(ctx, runtime.event)
-	// Downloads, new tabs and dialogs are outside this single-tab viewer's scope.
-	executor := cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Browser)
-	if err := cd.SetDownloadBehavior(cd.SetDownloadBehaviorBehaviorDeny).Do(executor); err != nil {
+	controller := &chromium{onCrash: stop, ctx: ctx, timeout: navigationTimeout, mainFrame: mainFrame, state: browser.State{URL: "about:blank"}}
+	chromedp.ListenTarget(ctx, controller.event)
+	pages := newTabs(ctx, controller)
+	if err := denyDownloads(ctx); err != nil {
 		return err
 	}
 	chromedp.ListenBrowser(ctx, func(event any) {
-		if created, ok := event.(*target.EventTargetCreated); ok && created.TargetInfo.Type == "page" && created.TargetInfo.TargetID != chromedp.FromContext(ctx).Target.TargetID {
-			go target.CloseTarget(created.TargetInfo.TargetID).Do(executor)
+		if created, ok := event.(*target.EventTargetCreated); ok && created.TargetInfo.Type == "page" {
+			go pages.open(created.TargetInfo)
+		}
+		if attached, ok := event.(*target.EventAttachedToTarget); ok && attached.WaitingForDebugger && attached.TargetInfo.Type == "page" {
+			go pages.open(attached.TargetInfo)
+		}
+		if destroyed, ok := event.(*target.EventTargetDestroyed); ok {
+			pages.remove(destroyed.TargetID)
 		}
 	})
 	listener, err := net.Listen("unix", "/run/worker/control.sock")
@@ -93,8 +99,8 @@ func Run(chrome string, navigationTimeout time.Duration) error {
 	defer listener.Close()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
-	mux.HandleFunc("GET /frame", runtime.frame)
-	mux.HandleFunc("POST /control", runtime.control)
+	mux.HandleFunc("GET /frame", pages.frame)
+	mux.HandleFunc("POST /control", pages.control)
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second, MaxHeaderBytes: 4096}
 	go server.Serve(listener)
 	defer server.Close()
@@ -129,6 +135,8 @@ func serveBridge(ctx context.Context, listener net.Listener) {
 }
 
 type chromium struct {
+	tabs        *tabs
+	closeTab    context.CancelFunc
 	onCrash     func()
 	ctx         context.Context
 	timeout     time.Duration
@@ -144,6 +152,14 @@ func (c *chromium) event(event any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch event := event.(type) {
+	case *runtime.EventExceptionThrown:
+		c.diagnostic("FORM_ERROR", "JavaScript", 0)
+	case *network.EventWebSocketFrameError:
+		category := "NETWORK_ERROR"
+		if strings.Contains(event.ErrorMessage, "ERR_PROXY") || strings.Contains(event.ErrorMessage, "ERR_TUNNEL") {
+			category = "PROXY_ERROR"
+		}
+		c.diagnostic(category, "WebSocket", 0)
 	case *inspector.EventTargetCrashed:
 		c.onCrash()
 	case *page.EventNavigatedWithinDocument:
@@ -153,6 +169,9 @@ func (c *chromium) event(event any) {
 	case *fetch.EventRequestPaused:
 		// No filesystem, browser-internal or extension resources are exposed.
 		allowed := strings.HasPrefix(event.Request.URL, "https://") || strings.HasPrefix(event.Request.URL, "http://")
+		if event.ResourceType != network.ResourceTypeDocument && (strings.HasPrefix(event.Request.URL, "ws://") || strings.HasPrefix(event.Request.URL, "wss://")) {
+			allowed = true
+		}
 		if event.ResourceType != network.ResourceTypeDocument && (strings.HasPrefix(event.Request.URL, "data:") || strings.HasPrefix(event.Request.URL, "blob:")) {
 			allowed = true
 		}
@@ -174,12 +193,23 @@ func (c *chromium) event(event any) {
 			c.state.Loading = true
 			c.state.Error = ""
 			c.state.ErrorCode = ""
+			c.state.Notice = ""
 		}
 	case *page.EventFrameStoppedLoading:
 		if event.FrameID == c.mainFrame {
 			c.state.Loading = false
 		}
 	case *network.EventLoadingFailed:
+		category := "NETWORK_ERROR"
+		if strings.Contains(event.ErrorText, "ERR_PROXY") || strings.Contains(event.ErrorText, "ERR_TUNNEL") {
+			category = "PROXY_ERROR"
+		}
+		if event.CorsErrorStatus != nil || event.BlockedReason != "" {
+			category = "BROWSER_ERROR"
+		}
+		if !event.Canceled {
+			c.diagnostic(category, string(event.Type), 0)
+		}
 		if event.Type == network.ResourceTypeDocument && event.RequestID == c.mainRequest && !event.Canceled {
 			failure := navigationFailure(errors.New(event.ErrorText))
 			c.state.Error = failure.Message
@@ -191,6 +221,13 @@ func (c *chromium) event(event any) {
 			c.mainRequest = event.RequestID
 		}
 	case *network.EventResponseReceived:
+		if event.Response.Status >= 400 {
+			category := "SITE_HTTP_ERROR"
+			if event.Response.Status == 401 || event.Response.Status == 403 || event.Response.Status == 429 {
+				category = "SITE_REJECTED_CONNECTION"
+			}
+			c.diagnostic(category, string(event.Type), int(event.Response.Status))
+		}
 		if event.Type == network.ResourceTypeDocument && event.FrameID == c.mainFrame && event.Response.Status >= 400 {
 			c.state.ErrorCode = "HTTP_ERROR"
 			c.state.Error = "The website returned an HTTP error. Try another URL in this browser."
@@ -225,6 +262,7 @@ func (c *chromium) frame(w http.ResponseWriter, r *http.Request) {
 	}
 	c.mu.Lock()
 	state := c.state
+	state.Diagnostics = append([]browser.Diagnostic(nil), state.Diagnostics...)
 	c.mu.Unlock()
 	state.Title = title
 	w.Header().Set("Content-Type", "application/json")
@@ -266,6 +304,8 @@ func (c *chromium) control(w http.ResponseWriter, r *http.Request) {
 }
 func (c *chromium) execute(ctx context.Context, command browser.Command) error {
 	switch command.Type {
+	case "tab_next", "tab_close":
+		return c.tabs.change(command.Type)
 	case "navigate":
 		if !strings.HasPrefix(command.URL, "http://") && !strings.HasPrefix(command.URL, "https://") {
 			return browser.ErrCommand
@@ -274,6 +314,7 @@ func (c *chromium) execute(ctx context.Context, command browser.Command) error {
 		c.state.Loading = true
 		c.state.Error = ""
 		c.state.ErrorCode = ""
+		c.state.Notice = ""
 		c.mu.Unlock()
 		return navigateDocument(ctx, command.URL)
 	case "reload":
@@ -341,6 +382,21 @@ func (c *chromium) execute(ctx context.Context, command browser.Command) error {
 	}
 }
 
+// Caller holds c.mu. Repeated errors are collapsed and only the latest 20
+// distinct safe summaries remain inside this session; nothing is logged.
+func (c *chromium) diagnostic(category, resource string, status int) {
+	d := browser.Diagnostic{Category: category, Resource: resource, Status: status}
+	for _, existing := range c.state.Diagnostics {
+		if existing == d {
+			return
+		}
+	}
+	c.state.Diagnostics = append(c.state.Diagnostics, d)
+	if len(c.state.Diagnostics) > 20 {
+		c.state.Diagnostics = c.state.Diagnostics[len(c.state.Diagnostics)-20:]
+	}
+}
+
 // A usable document is ready at DOMContentLoaded. Waiting for every image,
 // advertisement or third-party resource can hold the address command open even
 // after the page is visible. Match the new loader so old page events cannot
@@ -391,8 +447,12 @@ func navigationFailure(err error) *browser.NavigationError {
 		failure.Code, failure.Message = "NAVIGATION_TIMEOUT", "The website took too long to load. Try another URL in this browser."
 	case strings.Contains(text, "ERR_NAME_NOT_RESOLVED"), strings.Contains(text, "ERR_DNS"):
 		failure.Code, failure.Message = "DNS_FAILED", "The website hostname could not be resolved. Check the address or try another URL."
-	case strings.Contains(text, "ERR_BLOCKED"), strings.Contains(text, "ERR_TUNNEL_CONNECTION_FAILED"):
+	case strings.Contains(text, "ERR_PROXY"), strings.Contains(text, "ERR_TUNNEL_CONNECTION_FAILED"):
+		failure.Code, failure.Message = "PROXY_ERROR", "The proxy connection could not be established. A verified country does not guarantee that every website accepts the route."
+	case strings.Contains(text, "ERR_BLOCKED"):
 		failure.Code, failure.Message = "SITE_BLOCKED", "The destination rejected the connection. Try another URL; this does not change the routing verification."
+	case strings.Contains(text, "ERR_CONNECTION"), strings.Contains(text, "ERR_SSL"):
+		failure.Code, failure.Message = "NETWORK_ERROR", "The website connection failed. Try another URL in this browser."
 	}
 	return failure
 }
