@@ -1,5 +1,28 @@
 # Global Browser — MVP
 
+## Quick Start
+
+For an existing installation:
+
+```sh
+./scripts/run-local.sh
+```
+
+For a fresh clone on supported Linux (Python 3, Go, native Chrome/Chromium and bubblewrap required):
+
+```sh
+git clone https://github.com/miikese/global-browser.git
+cd global-browser
+./scripts/setup-local.sh
+./scripts/run-local.sh
+```
+
+Setup guides private Webshare configuration and first-owner creation, preserves existing settings/accounts, and validates browser sandboxing. Restore private data before initializing a new installation if you need existing users/subscriptions. After setup, normal restarts need only `./scripts/run-local.sh`.
+
+**[Running Rules — Complete Setup and Troubleshooting Guide](RUNNING_RULES.md)**
+
+Use `./scripts/doctor.sh` for diagnostics and `./scripts/account-backup.sh backup` for private SQLite snapshots. GitHub contains source, not `.env`, accounts or private recovery snapshots.
+
 A Go application with isolated local Chromium sessions and a plain HTML/CSS/JavaScript browser viewer. Enter a public URL, choose a configured region, and control the browser through streamed images and a protected WebSocket.
 
 Deployment preparation and the remaining server setup actions are documented in [docs/deployment.md](docs/deployment.md). The active MVP regions are **US, GB, DE, ES and JP**; other existing countries show **Not configured**.
@@ -46,7 +69,7 @@ Login sessions remain ephemeral and use only hashed random tokens in memory. SQL
 
 ## Keep running on this device
 
-The existing `.env` loader is used by the installed server helper; exported infrastructure values take precedence. Business changes are made in Admin, without editing `.env`.
+Foreground and background helpers share the `.env` loader, browser selection and startup validation; exported infrastructure values take precedence. Business changes are made in Admin, without editing `.env`. Stop any active foreground/helper instance before installing the service.
 
 ```sh
 ./scripts/install-local-service.sh
@@ -56,7 +79,7 @@ systemctl --user restart global-browser.service
 systemctl --user stop global-browser.service
 ```
 
-The user service builds the embedded app, starts it in this project directory, restarts after failure and starts with the user's systemd session. It uses an installed native Chrome under `/opt` when BROWSER_PATH is unset. It does not change proxy credentials. This keeps the app running after the terminal closes; automatic startup before login requires host-level user lingering, which this installer does not change. After code changes, rerun the installer and restart the service to load the rebuilt binary.
+The user service builds the embedded app, starts it in this project directory, restarts after failure and starts with the user's systemd session. It detects native Chrome/Chromium when BROWSER_PATH is unset. It does not change proxy credentials. This keeps the app running after the terminal closes; automatic startup before login requires host-level user lingering, which this installer does not change. After code changes, rerun the installer and restart the service to load the rebuilt binary.
 
 ## Start locally
 

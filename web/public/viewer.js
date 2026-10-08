@@ -22,12 +22,19 @@ export class Viewer {
     } catch { /* Reconnection still works until this page is reloaded. */ }
   }
   async restore() {
+    let saved;
     try {
-      const saved = JSON.parse(sessionStorage.getItem('global-browser-session'));
+      saved = JSON.parse(sessionStorage.getItem('global-browser-session'));
       if (!saved?.id || !saved?.access_token) return;
       const session = await this.request(`/api/sessions/${encodeURIComponent(saved.id)}`, { headers: { Authorization: `Bearer ${saved.access_token}` } });
       this.start({ ...session, access_token: saved.access_token });
-    } catch { try { sessionStorage.removeItem('global-browser-session'); } catch {} }
+    } catch (error) {
+      if (saved?.id && saved?.access_token && ![401, 403, 404].includes(error.status)) {
+        // An offline refresh is not proof that the session ended. The socket
+        // still requires the account cookie and session token before controls.
+        this.start(saved);
+      } else { try { sessionStorage.removeItem('global-browser-session'); } catch {} }
+    }
   }
   start(session) {
     this.session = session;
@@ -69,7 +76,10 @@ export class Viewer {
     const socket = new WebSocket(`${scheme}//${location.host}/api/sessions/${encodeURIComponent(this.session.id)}/ws`);
     socket.binaryType = 'blob';
     this.socket = socket;
-    socket.onopen = () => socket.send(JSON.stringify({ type: 'authenticate', token: this.session.access_token }));
+    const session = this.session;
+    socket.onopen = () => {
+      if (this.socket === socket && !this.stopped && this.session === session) socket.send(JSON.stringify({ type: 'authenticate', token: session.access_token }));
+    };
     socket.onmessage = async (event) => {
       if (this.socket !== socket || this.stopped) return;
       if (event.data instanceof Blob) {
@@ -78,14 +88,23 @@ export class Viewer {
           if (this.socket === socket && !this.stopped) this.context.drawImage(bitmap, 0, 0);
           bitmap.close();
           if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ack' }));
-        } catch { this.setStatus('STREAM_FAILED: Browser image could not be decoded. Reconnecting…', true); socket.close(); }
+        } catch {
+          if (this.socket === socket && !this.stopped) {
+            this.setStatus('STREAM_FAILED: Browser image could not be decoded. Reconnecting…', true);
+            socket.close();
+          }
+        }
         return;
       }
-      const message = JSON.parse(event.data);
+      let message;
+      try { message = JSON.parse(event.data); }
+      catch { socket.close(); return; }
       if (message.type === 'ready') {
         this.ready = true;
         this.retries = 0;
         this.fields.disabled = false;
+        this.endButton.disabled = false;
+        this.fullscreenButton.disabled = false;
         this.setStatus('Connected · Click the display to type');
       } else if (message.type === 'state') {
         const count = message.state.tab_count || 1;
@@ -119,30 +138,59 @@ export class Viewer {
       if (this.socket !== socket || this.stopped) return;
       this.ready = false;
       this.fields.disabled = true;
-      if (event.code === 1008) {
-        this.finish(event.reason || 'Session unavailable. Open a new browser to continue.');
+      this.retries += 1;
+      this.setStatus('Disconnected. Reconnecting…', true);
+      // A policy close can also mean the old controller is still releasing its
+      // lease during refresh. Verify through the authenticated API before
+      // calling a recoverable transport interruption a closed browser.
+      this.reconnect(session);
+    };
+  }
+  async reconnect(session) {
+    try {
+      await this.request(`/api/sessions/${encodeURIComponent(session.id)}`, {
+        headers: { Authorization: `Bearer ${session.access_token}` }, signal: AbortSignal.timeout(6000),
+      });
+    } catch (error) {
+      if (this.stopped || this.session !== session) return;
+      if ([401, 403, 404].includes(error.status)) {
+        this.finish(error.status === 401 ? 'Your login ended. Log in again to continue.' : 'This browser session is no longer available. Open a new browser to continue.');
         return;
       }
-      this.retries += 1;
-      if (this.retries > 7) { this.finish('Connection lost. The abandoned session will close automatically.'); return; }
-      this.setStatus('Disconnected. Reconnecting…', true);
-      this.reconnectTimer = setTimeout(() => this.connect(), Math.min(5000, 500 * 2 ** this.retries));
-    };
+      this.setStatus('Connection interrupted. Retrying while the session is available…', true);
+    }
+    if (this.stopped || this.session !== session) return;
+    this.reconnectTimer = setTimeout(() => this.connect(), Math.min(5000, 500 * 2 ** Math.min(this.retries, 4)));
   }
   send(command) {
     if (!this.ready || this.socket?.readyState !== WebSocket.OPEN || this.socket.bufferedAmount > 65536) return;
     this.socket.send(JSON.stringify(command));
   }
   finish(message) {
+    if (this.stopped && !this.session) return;
     this.stopped = true;
     this.ready = false;
     clearTimeout(this.reconnectTimer);
     clearInterval(this.countdownTimer);
     clearTimeout(this.expiryTimer);
-    this.socket?.close();
+    const socket = this.socket;
+    this.socket = null;
+    socket?.close();
     document.body.classList.remove('browser-active');
     if (document.fullscreenElement === this.root) document.exitFullscreen().catch(() => {});
     this.fields.disabled = true;
+    this.endButton.disabled = true;
+    this.fullscreenButton.disabled = true;
+    this.root.hidden = true;
+    this.address.value = '';
+    this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    document.querySelector('#browser-title').textContent = 'Your browser';
+    document.querySelector('#browser-region').textContent = '';
+    document.querySelector('#browser-expires').textContent = '';
+    document.querySelector('#browser-diagnostics').replaceChildren();
+    document.querySelector('#browser-tab-next').textContent = 'Tabs (0)';
+    document.querySelector('#browser-tab-next').disabled = true;
+    document.querySelector('#browser-tab-close').disabled = true;
     this.session = null;
     this.persist();
     this.setStatus(message);
@@ -154,8 +202,11 @@ export class Viewer {
     try {
       await this.request(`/api/sessions/${encodeURIComponent(this.session.id)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${this.session.access_token}` } });
       this.finish('Session ended. Chromium and its temporary profile have been closed.');
-    } catch (error) { this.setStatus(error.message, true); }
-    finally { this.endButton.disabled = false; }
+    } catch (error) {
+      if ([401, 403, 404].includes(error.status)) this.finish('This browser session has ended.');
+      else this.setStatus(error.message, true);
+    }
+    finally { this.endButton.disabled = !this.session; }
   }
   bind() {
     this.fullscreenButton.hidden = !document.fullscreenEnabled || !this.root.requestFullscreen;

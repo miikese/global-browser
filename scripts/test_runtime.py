@@ -38,7 +38,7 @@ class RuntimeEnvironmentTests(unittest.TestCase):
             self.assertEqual(runtime_environment(service=True)['BROWSER_PATH'], '/usr/bin/google-chrome')
 
     def test_configured_arm_browser_is_preserved(self):
-        with patch('webshare_env.environment', return_value={'BROWSER_PATH': '/usr/lib/chromium/chromium'}):
+        with patch('webshare_env.environment', return_value={'BROWSER_PATH': '/usr/lib/chromium/chromium'}), patch.object(Path, 'is_file', return_value=True):
             self.assertEqual(runtime_environment(service=True)['BROWSER_PATH'], '/usr/lib/chromium/chromium')
 
 

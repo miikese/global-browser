@@ -9,8 +9,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import sqlite3
 
 from webshare_env import ROOT, runtime_environment
+from local_common import configured_environment, server_health, startup_preflight
 
 
 def process_identity(pid):
@@ -86,6 +88,7 @@ def start(path, values):
     if running(path):
         print('Global Browser is already running.')
         return
+    startup_preflight(values)
     # A detached process inherits the caller's already permitted AppArmor
     # execution context; no profile transition, sudo or sandbox fallback occurs.
     subprocess.run(['go', 'build', '-trimpath', '-o', 'bin/server', './cmd/server'], cwd=ROOT, env=values, check=True)
@@ -103,8 +106,10 @@ def start(path, values):
         raise ValueError('Server startup failed. Inspect the private background log.')
     try:
         write_state(path, identity)
-        time.sleep(1)
-        if child.poll() is not None:
+        deadline = time.monotonic() + 20
+        while child.poll() is None and not server_health(values) and time.monotonic() < deadline:
+            time.sleep(.2)
+        if child.poll() is not None or not server_health(values):
             path.unlink(missing_ok=True)
             raise ValueError('Server startup failed. Inspect the private background log.')
     except BaseException:
@@ -120,6 +125,9 @@ def main():
     if len(sys.argv) != 2 or sys.argv[1] not in ('start', 'stop', 'restart', 'status'):
         raise ValueError('Usage: ./scripts/background.sh start|stop|restart|status')
     values = runtime_environment(service=True, require_routing=sys.argv[1] in ('start', 'restart'))
+    if sys.argv[1] in ('start', 'restart'):
+        values = configured_environment()
+        values['GLOBAL_BROWSER_SERVICE'] = '1'
     base = values.get('XDG_RUNTIME_DIR') or str(Path.home() / '.cache')
     directory = Path(base) / 'global-browser'
     if directory.is_symlink():
@@ -150,6 +158,6 @@ if __name__ == '__main__':
     except ValueError as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, sqlite3.Error, subprocess.SubprocessError):
         print('Background action failed. Check runtime ownership, configuration and the private log. No host security settings were changed.', file=sys.stderr)
         sys.exit(1)

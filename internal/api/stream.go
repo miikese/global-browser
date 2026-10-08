@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"global-browser/internal/browser"
@@ -52,7 +54,29 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, err.Error())
 		return
 	}
-	defer func() { cancel(); _ = conn.CloseNow(); wg.Wait(); a.sessions.Release(entry) }()
+	var closeCause atomic.Value
+	closeCause.Store("transport_interrupted")
+	noteClose := func(cause string) { closeCause.CompareAndSwap("transport_interrupted", cause) }
+	defer func() {
+		cancel()
+		_ = conn.CloseNow()
+		wg.Wait()
+		a.sessions.Release(entry)
+		cause := closeCause.Load().(string)
+		if a.sessions.Context().Err() != nil {
+			cause = "server_stopped"
+		} else if principal(r).Context.Err() != nil {
+			cause = "account_closed"
+		} else {
+			select {
+			case <-entry.Done():
+				cause = a.sessions.Reason(entry)
+			default:
+			}
+		}
+		// Only internal IDs and allowlisted causes; no argv, URLs or tokens.
+		slog.Info("browser stream disconnected", "id", entry.Session.ID, "cause", cause)
+	}()
 	if err := writeSocket(ctx, conn, map[string]any{"type": "ready", "session": entry.Session}); err != nil {
 		return
 	}
@@ -65,10 +89,12 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
 		for {
 			_, data, err := conn.Read(ctx)
 			if err != nil {
+				noteClose("client_connection_closed")
 				return
 			}
 			var command browser.Command
 			if json.Unmarshal(data, &command) != nil {
+				noteClose("invalid_client_message")
 				return
 			}
 			if command.Type == "ack" {
@@ -87,6 +113,7 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			default:
+				noteClose("command_queue_full")
 				_ = conn.Close(websocket.StatusPolicyViolation, "too many pending commands")
 				return
 			}
@@ -124,6 +151,7 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
 			err := conn.Ping(pingCtx)
 			stop()
 			if err != nil {
+				noteClose("heartbeat_timeout")
 				return
 			}
 		case <-frames.C:
@@ -139,16 +167,23 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
 					continue
 				default:
 				}
-				_ = writeSocket(ctx, conn, map[string]string{"type": "error", "code": "STREAM_FAILED", "message": "Browser display unavailable; reconnecting…"})
-				return
+				// A busy renderer or navigation can temporarily prevent a frame.
+				// Keep the authenticated controller lease while Chromium is alive;
+				// the session watcher handles actual worker crashes and expiry.
+				if err := writeSocket(ctx, conn, map[string]string{"type": "error", "code": "DISPLAY_BUSY", "message": "Browser display temporarily unavailable; retrying…"}); err != nil {
+					return
+				}
+				continue
 			}
 			if err := writeSocket(ctx, conn, map[string]any{"type": "state", "state": frame.State}); err != nil {
+				noteClose("client_write_failed")
 				return
 			}
 			writeCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 			err = conn.Write(writeCtx, websocket.MessageBinary, frame.Image)
 			stop()
 			if err != nil {
+				noteClose("client_write_failed")
 				return
 			}
 			// At most one image is in flight. Slow clients do not build a frame queue.
@@ -157,6 +192,7 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
 			case <-acknowledgements:
 				timer.Stop()
 			case <-timer.C:
+				noteClose("frame_ack_timeout")
 				return
 			case <-ctx.Done():
 				timer.Stop()

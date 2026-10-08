@@ -38,6 +38,8 @@ os.chmod(output,0o600)
 PY
 systemctl --user daemon-reload
 if ! systemctl --user restart global-browser.service; then
+    # A failed sandbox preflight must not leave an endless restart loop.
+    systemctl --user stop global-browser.service
     printf '%s\n' 'The user-service runtime preflight failed. Inspect: journalctl --user -u global-browser' 'If foreground mode works but this host restricts user-service namespaces, use: ./scripts/background.sh start' >&2
     exit 1
 fi

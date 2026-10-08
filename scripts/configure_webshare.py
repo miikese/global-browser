@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 import getpass
 import sys
+import warnings
 from webshare_env import COUNTRIES, read_env, update_env, valid_proxy
 
 
 def main():
-    if not sys.stdin.isatty():
+    warnings.simplefilter('error', getpass.GetPassWarning)
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
         raise ValueError('Run this setup in your own interactive terminal; password input is hidden.')
     read_env()
     print('Global Browser Webshare Setup\n')
@@ -32,6 +34,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, OSError, EOFError, KeyboardInterrupt) as error:
+    except (ValueError, OSError, EOFError, KeyboardInterrupt, getpass.GetPassWarning) as error:
         print('Setup cancelled.' if not isinstance(error, ValueError) else str(error), file=sys.stderr)
         sys.exit(1)

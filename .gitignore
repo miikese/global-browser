@@ -65,3 +65,8 @@ chromium-data/
 *.db-*
 accounts.legacy.json
 server.lock
+
+# Private account recovery snapshots (distinct from Git source backups)
+/backups/
+*.gbbackup
+*.gbbackup.*

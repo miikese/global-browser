@@ -23,6 +23,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "--check-config" || os.Args[1] == "--initialize-storage") {
+		if err := localMaintenance(os.Args[1]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--health-check" {
 		address := os.Getenv("LISTEN_ADDR")
 		if address == "" {

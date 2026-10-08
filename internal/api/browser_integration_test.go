@@ -61,6 +61,11 @@ func TestRealViewerControlsAndFailedSiteRecovery(t *testing.T) {
 			w.Write([]byte("<title>Blocked fixture</title>Blocked"))
 			return
 		}
+		if r.URL.Path == "/missing" {
+			w.WriteHeader(404)
+			w.Write([]byte("<title>Missing fixture</title>Missing"))
+			return
+		}
 		w.Write([]byte(`<html><title>Interaction fixture</title><body style="margin:0;height:3000px" onscroll="document.title='Scrolled'"><input style="position:absolute;left:0;top:0;width:300px;height:60px" oninput="document.title='Typed '+this.value"><button style="position:absolute;left:0;top:100px;width:300px;height:60px" onclick="document.title='Clicked'">Click</button></body></html>`))
 	}))
 	defer fixture.Close()
@@ -132,6 +137,7 @@ func TestRealViewerControlsAndFailedSiteRecovery(t *testing.T) {
 		poll(`document.querySelectorAll('#admin-users tr').length === 1 && document.querySelector('#admin-account').textContent.includes('SUPER_ADMIN')`),
 		chromedp.Navigate(server.URL), chromedp.WaitVisible("#session-form", chromedp.ByQuery), chromedp.WaitEnabled("#open-button", chromedp.ByQuery),
 		chromedp.ActionFunc(func(context.Context) error { t.Log("frontend loaded"); return nil }),
+		chromedp.Evaluate(`window.viewerSockets=[]; const NativeSocket=window.WebSocket; window.WebSocket=class extends NativeSocket { constructor(...args){super(...args); window.viewerSockets.push(this);} };`, nil),
 		chromedp.SetValue("#url", "http://example.com/", chromedp.ByQuery), chromedp.Click("#open-button", chromedp.ByQuery), chromedp.Poll(`document.querySelector('#browser-title').textContent === 'Interaction fixture'`, nil, chromedp.WithPollingTimeout(35*time.Second)),
 		chromedp.ActionFunc(func(context.Context) error { t.Log("session rendered"); return nil }),
 		poll(`document.querySelector('#status-message').textContent === 'Local routing mode — selected region does not change the external IP.' && document.querySelector('#detail-proxy').textContent === 'No'`),
@@ -149,9 +155,14 @@ func TestRealViewerControlsAndFailedSiteRecovery(t *testing.T) {
 		chromedp.Click("#browser-forward", chromedp.ByQuery), title("Second 1"),
 		chromedp.Click("#browser-reload", chromedp.ByQuery), title("Second 2"),
 		navigate("http://example.com/blocked"), title("Blocked fixture"), poll(`document.querySelector('#browser-status').textContent.includes('SITE_BLOCKED')`),
+		navigate("http://example.com/missing"), title("Missing fixture"), poll(`document.querySelector('#browser-status').textContent.includes('HTTP_ERROR')`),
+		poll(`!document.querySelector('#browser-controls').disabled && document.querySelector('#status-badge').textContent !== 'Closed'`),
 		navigate("http://example.com/"), title("Interaction fixture"),
+		chromedp.Evaluate(`window.beforeDrop=JSON.parse(sessionStorage.getItem('global-browser-session')).id; window.viewerSockets.at(-1).close();`, nil),
+		poll(`window.viewerSockets.length >= 2 && !document.querySelector('#browser-controls').disabled && JSON.parse(sessionStorage.getItem('global-browser-session')).id === window.beforeDrop`),
+		click(100, 130), title("Clicked"),
 		navigate("http://127.0.0.1"), poll(`document.querySelector('#browser-status').textContent.includes('blocked')`),
-		chromedp.Reload(), title("Interaction fixture"),
+		chromedp.Reload(), title("Clicked"),
 		poll(`!document.querySelector('#session-details').hidden && document.querySelector('#detail-id').textContent === JSON.parse(sessionStorage.getItem('global-browser-session')).id && document.querySelector('#region').value === JSON.parse(sessionStorage.getItem('global-browser-session')).region`),
 		chromedp.CaptureScreenshot(&screenshot),
 		chromedp.ActionFunc(func(context.Context) error {
@@ -169,6 +180,7 @@ func TestRealViewerControlsAndFailedSiteRecovery(t *testing.T) {
 		chromedp.Click("#browser-fullscreen", chromedp.ByQuery), poll(`document.fullscreenElement === document.querySelector('#browser-view')`),
 		chromedp.Click("#end-session", chromedp.ByQuery), poll(`document.querySelector('#status-badge').textContent === 'Closed'`),
 		poll(`!document.body.classList.contains('browser-active') && !document.fullscreenElement`),
+		poll(`document.querySelector('#browser-view').hidden && document.querySelector('#browser-title').textContent === 'Your browser' && document.querySelector('#browser-url').value === '' && document.querySelector('#browser-controls').disabled && !sessionStorage.getItem('global-browser-session')`),
 	)
 	if err != nil {
 		var status string

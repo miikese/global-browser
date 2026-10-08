@@ -65,7 +65,11 @@ func run() error {
 		return err
 	}
 	defer log.Close()
-	cmd := exec.Command("./bin/server")
+	binary := os.Getenv("LIVE_QA_BINARY")
+	if binary == "" {
+		binary = "./bin/server"
+	}
+	cmd := exec.Command(binary)
 	cmd.Stdout = log
 	cmd.Stderr = log
 	overrides := map[string]string{"ACCOUNT_DATA_DIR": dir, "LISTEN_ADDR": addr, "ALLOWED_ORIGINS": base, "RATE_LIMIT_PER_MINUTE": "600", "RATE_LIMIT_BURST": "100"}
@@ -153,13 +157,17 @@ func run() error {
 			continue
 		}
 		var session browser.Session
-		if _, err = request("POST", "/api/sessions", map[string]string{"url": "https://example.com", "region": region}, "", &session); err != nil {
+		entryURL := "https://example.com"
+		if os.Getenv("LIVE_QA_RECOVERY") == "1" {
+			entryURL = "https://ipwho.is/"
+		}
+		if _, err = request("POST", "/api/sessions", map[string]string{"url": entryURL, "region": region}, "", &session); err != nil {
 			fmt.Printf("%s: FAIL (%v)\n", region, err)
 			passed = false
 			continue
 		}
 		frameOK := false
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		wsURL := "ws" + strings.TrimPrefix(base, "http") + "/api/sessions/" + session.ID + "/ws"
 		u, _ := url.Parse(base)
 		cookies := []string{}
@@ -177,6 +185,9 @@ func run() error {
 		if wsErr == nil {
 			conn.SetReadLimit(8 << 20)
 			wsErr = wsjson.Write(ctx, conn, map[string]string{"type": "authenticate", "token": session.AccessToken})
+			if wsErr == nil && os.Getenv("LIVE_QA_RECOVERY") == "1" {
+				conn, wsErr = verifyLiveRecovery(ctx, conn, wsURL, base, strings.Join(cookies, "; "), session)
+			}
 			for wsErr == nil {
 				var state browser.State
 				var data []byte
@@ -209,7 +220,9 @@ func run() error {
 				}
 				stopRecovery()
 			}
-			conn.CloseNow()
+			if conn != nil {
+				conn.CloseNow()
+			}
 		}
 		cancel()
 		verified := session.Mode == "webshare" && session.Routing.Status == "verified" && session.Routing.Region == region && session.Routing.IP != "" && session.Routing.ProxyConfigured && session.Routing.VerifiedBy == "chromium"
@@ -229,6 +242,9 @@ func run() error {
 		if _, err = request("DELETE", "/api/sessions/"+session.ID, nil, session.AccessToken, nil); err != nil {
 			return err
 		}
+		if code, _ := request("GET", "/api/sessions/"+session.ID, nil, session.AccessToken, nil); code != 404 {
+			return fmt.Errorf("ended session still available: HTTP %d", code)
+		}
 		fmt.Printf("%s: PASS session cleanup\n", region)
 	}
 	for _, destination := range []string{"http://127.0.0.1", "http://169.254.169.254", "file:///etc/passwd"} {
@@ -242,6 +258,103 @@ func run() error {
 		return fmt.Errorf("one or more live regions failed; no direct fallback was used")
 	}
 	return nil
+}
+
+// Exercise a real proxy with the same account cookie and browser token across
+// navigation and abrupt transport loss. No destination restriction is bypassed.
+func verifyLiveRecovery(ctx context.Context, conn *websocket.Conn, wsURL, origin, cookies string, session browser.Session) (*websocket.Conn, error) {
+	wait := func(socket *websocket.Conn, destination, title string) error {
+		for {
+			state, image, err := readFrame(ctx, socket)
+			if err != nil {
+				return err
+			}
+			if state.URL == destination && state.ErrorCode != "" {
+				return fmt.Errorf("website diagnostic %s; transport remains connected", state.ErrorCode)
+			}
+			if state.URL == destination && !state.Loading && (title == "" || state.Title == title) && len(image) > 100 {
+				return nil
+			}
+		}
+	}
+	if err := wait(conn, "https://ipwho.is/", ""); err != nil {
+		return conn, err
+	}
+	fmt.Printf("%s: PASS ipwho.is rendered in the verified %s session\n", session.Region, session.Routing.Region)
+	if err := wsjson.Write(ctx, conn, browser.Command{Type: "navigate", URL: "https://example.com"}); err != nil {
+		return conn, err
+	}
+	if err := wait(conn, "https://example.com/", "Example Domain"); err != nil {
+		return conn, err
+	}
+	fmt.Printf("%s: PASS example.com navigation in the same session\n", session.Region)
+	conn.CloseNow() // Simulate a temporary network interruption, not End Session.
+	for range 30 {
+		next, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {origin}, "Cookie": {cookies}}})
+		if err != nil {
+			return conn, err
+		}
+		next.SetReadLimit(8 << 20)
+		err = wsjson.Write(ctx, next, map[string]string{"type": "authenticate", "token": session.AccessToken})
+		var message struct{ Type string }
+		if err == nil {
+			err = wsjson.Read(ctx, next, &message)
+		}
+		if err == nil && message.Type == "ready" {
+			if err = wait(next, "https://example.com/", "Example Domain"); err != nil {
+				return next, err
+			}
+			fmt.Printf("%s: PASS authenticated reconnect retained the same browser and page\n", session.Region)
+			if err = wsjson.Write(ctx, next, browser.Command{Type: "reload"}); err != nil {
+				return next, err
+			}
+			if err = wait(next, "https://example.com/", "Example Domain"); err != nil {
+				return next, err
+			}
+			fmt.Printf("%s: PASS reload command and continued browser frames\n", session.Region)
+			if os.Getenv("LIVE_QA_INPUT") == "1" {
+				if err = wsjson.Write(ctx, next, browser.Command{Type: "navigate", URL: "https://httpbin.org/forms/post"}); err != nil {
+					return next, err
+				}
+				if err = wait(next, "https://httpbin.org/forms/post", ""); err != nil {
+					return next, err
+				}
+				for _, command := range []browser.Command{
+					{Type: "mousedown", X: 180, Y: 20, Button: "left"},
+					{Type: "mouseup", X: 180, Y: 20, Button: "left"},
+					{Type: "text", Text: "Global Browser test"},
+				} {
+					if err = wsjson.Write(ctx, next, command); err != nil {
+						return next, err
+					}
+				}
+				// Retain a public, non-sensitive form frame for visual verification.
+				for range 4 {
+					_, image, err := readFrame(ctx, next)
+					if err != nil {
+						return next, err
+					}
+					if err = os.WriteFile("/tmp/global-browser-live-input-"+session.Region+".jpg", image, 0600); err != nil {
+						return next, err
+					}
+				}
+				fmt.Printf("%s: click/text commands sent to public form; inspect /tmp/global-browser-live-input-%s.jpg before claiming typing PASS\n", session.Region, session.Region)
+				if err = wsjson.Write(ctx, next, browser.Command{Type: "navigate", URL: "https://example.com"}); err != nil {
+					return next, err
+				}
+				if err = wait(next, "https://example.com/", "Example Domain"); err != nil {
+					return next, err
+				}
+			}
+			return next, nil
+		}
+		next.CloseNow()
+		if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+			return conn, fmt.Errorf("reconnect failed")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return conn, fmt.Errorf("controller lease did not release for reconnect")
 }
 
 // Acknowledge every image so loading pages can deliver their next frame.

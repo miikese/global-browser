@@ -75,6 +75,14 @@ def runtime_environment(service=False, require_routing=False):
     if require_routing and not values.get('ROUTING_MODE'):
         raise ValueError('PROXY_CONFIGURATION_ERROR: set ROUTING_MODE explicitly in .env or the environment. '
                          'Run ./scripts/configure-webshare.sh for Webshare, or ROUTING_MODE=local ./scripts/run-local.sh for a local preview.')
+    # Standard install paths can disappear when moving a private .env between
+    # computers. Let production detect the new native installation in that case.
+    # Keep valid explicit selections and custom selections intact.
+    standard = ('/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
+                '/opt/google/chrome/chrome', '/usr/bin/chromium',
+                '/usr/lib/chromium/chromium', '/usr/lib/chromium-browser/chromium-browser')
+    if values.get('BROWSER_PATH') in standard and not Path(values['BROWSER_PATH']).is_file():
+        values['BROWSER_PATH'] = ''
     if not values.get('BROWSER_PATH') and Path('/usr/bin/google-chrome').is_file():
         values['BROWSER_PATH'] = '/usr/bin/google-chrome'
     if service:
