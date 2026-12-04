@@ -20,6 +20,20 @@ type Handle interface {
 	Close() error
 }
 
+// Extracted is the allowlisted page text that crosses the worker boundary for
+// AI summarization. It never includes HTML, cookies, headers or credentials.
+type Extracted struct {
+	URL   string `json:"url"`
+	Title string `json:"title"`
+	Text  string `json:"text"`
+}
+
+// Extractor is an optional Handle capability. AI endpoints type-assert for it;
+// handles without it report the session as unavailable for extraction.
+type Extractor interface {
+	Extract(context.Context) (Extracted, error)
+}
+
 type State struct {
 	URL         string       `json:"url"`
 	Title       string       `json:"title"`

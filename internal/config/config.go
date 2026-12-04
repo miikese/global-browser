@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -35,6 +36,13 @@ type Config struct {
 	TrustedProxyCIDRs                             []netip.Prefix
 	AllowedOrigins                                []string
 	RateLimitPerMinute, RateLimitBurst            int
+	AIEnabled                                     bool
+	AIBaseURL                                     string
+	AIModel                                       string
+	AIAPIKey                                      string
+	AIMaxTokens                                   int
+	AIDailyLimit                                  int
+	AITimeout                                     time.Duration
 }
 
 func Load() (Config, error) {
@@ -139,7 +147,45 @@ func Load() (Config, error) {
 		}
 	}
 	c.BrowserPath = os.Getenv("BROWSER_PATH")
+	if err := c.loadAI(); err != nil {
+		return Config{}, err
+	}
 	return c, nil
+}
+
+// loadAI keeps AI off by default. When enabled, the base URL must be an
+// explicit HTTP(S) origin (path like /v1 allowed) so a misconfigured value
+// cannot aim the server at arbitrary schemes or leak credentials in the URL.
+// The API key stays environment-only.
+func (c *Config) loadAI() error {
+	enabled, err := strconv.ParseBool(value("AI_ENABLED", "false"))
+	if err != nil {
+		return fmt.Errorf("AI_ENABLED must be true or false")
+	}
+	c.AIEnabled = enabled
+	c.AIBaseURL = strings.TrimRight(strings.TrimSpace(os.Getenv("AI_BASE_URL")), "/")
+	c.AIModel = strings.TrimSpace(os.Getenv("AI_MODEL"))
+	c.AIAPIKey = os.Getenv("AI_API_KEY")
+	if c.AIMaxTokens, err = strconv.Atoi(value("AI_MAX_TOKENS", "1024")); err != nil || c.AIMaxTokens < 1 || c.AIMaxTokens > 8192 {
+		return fmt.Errorf("AI_MAX_TOKENS must be between 1 and 8192")
+	}
+	if c.AIDailyLimit, err = strconv.Atoi(value("AI_DAILY_LIMIT", "50")); err != nil || c.AIDailyLimit < 1 || c.AIDailyLimit > 10000 {
+		return fmt.Errorf("AI_DAILY_LIMIT must be between 1 and 10000")
+	}
+	if c.AITimeout, err = duration("AI_TIMEOUT", "30s", 2*time.Minute); err != nil {
+		return err
+	}
+	if !c.AIEnabled {
+		return nil
+	}
+	if c.AIBaseURL == "" || c.AIModel == "" {
+		return fmt.Errorf("AI_ENABLED requires AI_BASE_URL and AI_MODEL")
+	}
+	parsed, err := url.Parse(c.AIBaseURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("AI_BASE_URL must be an http(s) origin without query, fragment or credentials")
+	}
+	return nil
 }
 
 // Owner setup must not depend on browser/proxy settings being complete.

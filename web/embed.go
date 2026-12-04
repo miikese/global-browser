@@ -13,7 +13,7 @@ func Handler() http.Handler {
 	files := map[string]string{
 		"/": "index.html", "/index.html": "index.html", "/browser": "index.html",
 		"/signup": "pages.html", "/login": "pages.html", "/pricing": "pages.html", "/account": "pages.html", "/notifications": "pages.html", "/pages.js": "pages.js", "/shared.js": "shared.js",
-		"/styles.css": "styles.css", "/app.js": "app.js", "/country.js": "country.js", "/viewer.js": "viewer.js", "/routing.js": "routing.js",
+		"/styles.css": "styles.css", "/app.js": "app.js", "/country.js": "country.js", "/viewer.js": "viewer.js", "/routing.js": "routing.js", "/ai.js": "ai.js",
 		"/admin": "admin.html", "/admin.html": "admin.html", "/admin.js": "admin.js",
 		"/settings": "settings.html", "/settings.js": "settings.js",
 	}

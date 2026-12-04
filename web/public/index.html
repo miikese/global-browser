@@ -95,6 +95,18 @@
       <div class="browser-footer"><p id="browser-status" role="status" aria-live="polite">Connecting…</p><span id="browser-expires" class="subtle"></span><button id="end-session" type="button">End session</button></div>
       <p class="viewer-note">Loading routing status… Click the display to type; Escape returns keyboard focus.</p>
       <details class="browser-diagnostics"><summary>Site compatibility diagnostics</summary><p class="subtle">Recent browser and website errors. Request contents, passwords and cookies are excluded. A website may reject a proxy even when its country is verified.</p><ul id="browser-diagnostics"><li>No errors reported in this tab.</li></ul></details>
+      <section id="ai-panel" class="ai-panel" hidden aria-labelledby="ai-heading">
+        <div class="toolbar"><div><p class="eyebrow">AI ASSISTANT</p><h3 id="ai-heading">Page summary</h3></div><span id="ai-usage" class="subtle"></span></div>
+        <p class="subtle">Summarizes the current page from its visible text. Sources cite only this page. The AI cannot open files or run commands.</p>
+        <label for="ai-focus" class="visually-hidden">Optional question about this page</label>
+        <input id="ai-focus" type="text" maxlength="500" placeholder="Optional: ask about this page…" autocomplete="off">
+        <button id="ai-summarize" type="button">Summarize page</button>
+        <p id="ai-status" role="status" aria-live="polite"></p>
+        <div id="ai-result" hidden>
+          <p id="ai-summary"></p>
+          <ul id="ai-sources"></ul>
+        </div>
+      </section>
     </section>
     </div>
 

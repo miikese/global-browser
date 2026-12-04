@@ -134,6 +134,16 @@ func (s *Store) openDatabase() error {
 		if _, err = tx.Exec("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(2,?)", stamp(time.Now())); err != nil {
 			return ErrStorage
 		}
+		aiSchema, err := migrations.ReadFile("migrations/003_ai.sql")
+		if err != nil {
+			return ErrStorage
+		}
+		if _, err = tx.Exec(string(aiSchema)); err != nil {
+			return ErrStorage
+		}
+		if _, err = tx.Exec("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(3,?)", stamp(time.Now())); err != nil {
+			return ErrStorage
+		}
 		if err = tx.Commit(); err != nil {
 			return ErrStorage
 		}

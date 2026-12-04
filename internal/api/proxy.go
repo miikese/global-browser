@@ -94,7 +94,7 @@ func rateLimited(next http.Handler, perMinute, burst int) http.Handler {
 	var mu sync.Mutex
 	clients := make(map[string]bucket)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		limited := r.Method == "POST" && (r.URL.Path == "/api/sessions" || r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/auth/signup") || strings.HasPrefix(r.URL.Path, "/api/sessions/") || strings.HasPrefix(r.URL.Path, "/api/admin/")
+		limited := r.Method == "POST" && (r.URL.Path == "/api/sessions" || r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/auth/signup") || strings.HasPrefix(r.URL.Path, "/api/sessions/") || strings.HasPrefix(r.URL.Path, "/api/admin/") || strings.HasPrefix(r.URL.Path, "/api/ai/")
 		if !limited {
 			next.ServeHTTP(w, r)
 			return

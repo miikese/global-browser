@@ -129,6 +129,7 @@ func TestReadEndpointsAndEmbeddedAssets(t *testing.T) {
 	for _, tc := range []struct{ path, content string }{
 		{"/api/health", `"status":"ok"`}, {"/api/regions", `"code":"NG"`},
 		{"/", "Set your destination"}, {"/styles.css", ":root"}, {"/app.js", "suggestRegion"}, {"/country.js", "Intl.Locale"},
+		{"/ai.js", "createAIPanel"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			w := httptest.NewRecorder()

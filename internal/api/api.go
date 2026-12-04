@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 
 	"global-browser/internal/accounts"
+	"global-browser/internal/ai"
 	"global-browser/internal/browser"
 	"global-browser/internal/regions"
 	"global-browser/internal/routing"
@@ -27,8 +29,12 @@ type API struct {
 	defaultRegion  string
 	creationSlots  chan struct{}
 	loginSlots     chan struct{}
+	aiSlots        chan struct{}
 	accounts       *accounts.Store
 	allowedOrigins map[string]struct{}
+	ai             *ai.Client
+	aiDailyLimit   int
+	aiTimeout      time.Duration
 }
 
 type Options struct {
@@ -36,14 +42,29 @@ type Options struct {
 	TrustedProxyCIDRs                  []netip.Prefix
 	AllowedOrigins                     []string
 	RateLimitPerMinute, RateLimitBurst int
+	AI                                 *ai.Client
+	AIDailyLimit                       int
+	AITimeout                          time.Duration
 }
 
 func New(registry *regions.Registry, service *sessions.Service, defaultRegion string, options ...Options) http.Handler {
-	opts := Options{RateLimitPerMinute: 30, RateLimitBurst: 10}
+	opts := Options{RateLimitPerMinute: 30, RateLimitBurst: 10, AIDailyLimit: 50, AITimeout: 30 * time.Second}
 	if len(options) > 0 {
 		opts = options[0]
+		if opts.RateLimitPerMinute <= 0 {
+			opts.RateLimitPerMinute = 30
+		}
+		if opts.RateLimitBurst <= 0 {
+			opts.RateLimitBurst = 10
+		}
+		if opts.AIDailyLimit <= 0 {
+			opts.AIDailyLimit = 50
+		}
+		if opts.AITimeout <= 0 {
+			opts.AITimeout = 30 * time.Second
+		}
 	}
-	a := &API{regions: registry, sessions: service, defaultRegion: defaultRegion, creationSlots: make(chan struct{}, 16), loginSlots: make(chan struct{}, 4), accounts: opts.Accounts}
+	a := &API{regions: registry, sessions: service, defaultRegion: defaultRegion, creationSlots: make(chan struct{}, 16), loginSlots: make(chan struct{}, 4), aiSlots: make(chan struct{}, 4), accounts: opts.Accounts, ai: opts.AI, aiDailyLimit: opts.AIDailyLimit, aiTimeout: opts.AITimeout}
 	if len(opts.AllowedOrigins) > 0 {
 		a.allowedOrigins = make(map[string]struct{}, len(opts.AllowedOrigins))
 		for _, raw := range opts.AllowedOrigins {
@@ -80,6 +101,9 @@ func New(registry *regions.Registry, service *sessions.Service, defaultRegion st
 	mux.HandleFunc("GET /api/sessions/{id}", a.protect(a.getSession, false))
 	mux.HandleFunc("DELETE /api/sessions/{id}", a.protect(a.deleteSession, false))
 	mux.HandleFunc("GET /api/sessions/{id}/ws", a.protect(a.streamSession, false))
+	mux.HandleFunc("POST /api/ai/sessions/{id}/summarize", a.protect(a.aiSummarize, false))
+	mux.HandleFunc("GET /api/ai/usage", a.protect(a.aiUsage, false))
+	mux.HandleFunc("GET /api/ai/health", a.protect(a.aiHealth, true))
 	mux.HandleFunc("GET /api/admin/overview", a.protect(a.adminOverview, true))
 	mux.HandleFunc("GET /api/admin/plans", a.protect(a.adminPlans, true))
 	mux.HandleFunc("POST /api/admin/plans", a.protect(a.adminSavePlan, true))

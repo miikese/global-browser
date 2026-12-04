@@ -15,7 +15,7 @@ func cleanEnvironment(t *testing.T) {
 			t.Setenv(name, "")
 		}
 	}
-	for _, name := range []string{"LISTEN_ADDR", "REGIONS_FILE", "DEFAULT_REGION", "DNS_TIMEOUT", "SHUTDOWN_TIMEOUT", "SESSION_TIMEOUT", "DISCONNECT_TIMEOUT", "NAVIGATION_TIMEOUT", "MAX_SESSIONS", "BROWSER_PATH", "ROUTING_MODE", "EGRESS_GATEWAYS", "ROUTING_VERIFY_URL", "SESSION_TIMEOUT_MINUTES", "NAVIGATION_TIMEOUT_SECONDS", "REQUEST_TIMEOUT", "REQUEST_TIMEOUT_SECONDS", "MAX_BROWSER_SESSIONS", "WEBSHARE_USERNAME", "WEBSHARE_PASSWORD", "ALLOW_LOCAL_ROUTING_FALLBACK", "EGRESS_VERIFY_ENABLED", "PORT", "TRUSTED_PROXY_CIDRS", "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_BURST", "ROUTING_VERIFY_FALLBACK_URL", "MAX_GLOBAL_SESSIONS", "ACCOUNT_DATA_DIR", "AUTH_SESSION_TIMEOUT", "ALLOWED_ORIGINS"} {
+	for _, name := range []string{"LISTEN_ADDR", "REGIONS_FILE", "DEFAULT_REGION", "DNS_TIMEOUT", "SHUTDOWN_TIMEOUT", "SESSION_TIMEOUT", "DISCONNECT_TIMEOUT", "NAVIGATION_TIMEOUT", "MAX_SESSIONS", "BROWSER_PATH", "ROUTING_MODE", "EGRESS_GATEWAYS", "ROUTING_VERIFY_URL", "SESSION_TIMEOUT_MINUTES", "NAVIGATION_TIMEOUT_SECONDS", "REQUEST_TIMEOUT", "REQUEST_TIMEOUT_SECONDS", "MAX_BROWSER_SESSIONS", "WEBSHARE_USERNAME", "WEBSHARE_PASSWORD", "ALLOW_LOCAL_ROUTING_FALLBACK", "EGRESS_VERIFY_ENABLED", "PORT", "TRUSTED_PROXY_CIDRS", "RATE_LIMIT_PER_MINUTE", "RATE_LIMIT_BURST", "ROUTING_VERIFY_FALLBACK_URL", "MAX_GLOBAL_SESSIONS", "ACCOUNT_DATA_DIR", "AUTH_SESSION_TIMEOUT", "ALLOWED_ORIGINS", "AI_ENABLED", "AI_BASE_URL", "AI_MODEL", "AI_API_KEY", "AI_MAX_TOKENS", "AI_DAILY_LIMIT", "AI_TIMEOUT"} {
 		t.Setenv(name, "")
 	}
 }
@@ -133,6 +133,82 @@ func TestAliasConflicts(t *testing.T) {
 			t.Setenv(tc.alias, tc.conflict)
 			if _, err := Load(); err == nil {
 				t.Fatal("conflicting settings accepted")
+			}
+		})
+	}
+}
+
+func TestAIDefaultsDisabled(t *testing.T) {
+	cleanEnvironment(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AIEnabled || cfg.AIBaseURL != "" || cfg.AIModel != "" || cfg.AIAPIKey != "" || cfg.AIMaxTokens != 1024 || cfg.AIDailyLimit != 50 || cfg.AITimeout != 30*time.Second {
+		t.Fatalf("unexpected AI defaults: %+v", cfg)
+	}
+}
+
+func TestAIEnabledConfiguration(t *testing.T) {
+	cleanEnvironment(t)
+	t.Setenv("AI_ENABLED", "true")
+	t.Setenv("AI_BASE_URL", " https://api.example.com/v1/ ")
+	t.Setenv("AI_MODEL", " some-model ")
+	t.Setenv("AI_API_KEY", "sk-local-only")
+	t.Setenv("AI_MAX_TOKENS", "512")
+	t.Setenv("AI_DAILY_LIMIT", "7")
+	t.Setenv("AI_TIMEOUT", "45s")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.AIEnabled || cfg.AIBaseURL != "https://api.example.com/v1" || cfg.AIModel != "some-model" || cfg.AIAPIKey != "sk-local-only" || cfg.AIMaxTokens != 512 || cfg.AIDailyLimit != 7 || cfg.AITimeout != 45*time.Second {
+		t.Fatalf("AI settings not loaded: %+v", cfg)
+	}
+}
+
+func TestAIInvalidSettings(t *testing.T) {
+	for key, values := range map[string][]string{
+		"AI_ENABLED":     {"invalid"},
+		"AI_MAX_TOKENS":  {"0", "8193", "invalid"},
+		"AI_DAILY_LIMIT": {"0", "10001", "invalid"},
+		"AI_TIMEOUT":     {"0s", "3m", "invalid"},
+	} {
+		for _, value := range values {
+			t.Run(key+"="+value, func(t *testing.T) {
+				cleanEnvironment(t)
+				t.Setenv(key, value)
+				if _, err := Load(); err == nil {
+					t.Fatal("invalid AI setting accepted")
+				}
+			})
+		}
+	}
+	// Enabled AI requires both base URL and model.
+	t.Run("enabled-without-endpoint", func(t *testing.T) {
+		cleanEnvironment(t)
+		t.Setenv("AI_ENABLED", "true")
+		if _, err := Load(); err == nil {
+			t.Fatal("enabled AI without AI_BASE_URL/AI_MODEL accepted")
+		}
+	})
+	// Reject non-http(s) schemes, credentials, query and fragment.
+	for _, bad := range []string{
+		"file:///etc/passwd",
+		"ftp://example.com",
+		"http://user:pass@example.com",
+		"https://example.com/v1?api_key=x",
+		"https://example.com/v1#frag",
+		"http://",
+		"example.com",
+	} {
+		t.Run("base="+bad, func(t *testing.T) {
+			cleanEnvironment(t)
+			t.Setenv("AI_ENABLED", "true")
+			t.Setenv("AI_BASE_URL", bad)
+			t.Setenv("AI_MODEL", "m")
+			if _, err := Load(); err == nil {
+				t.Fatalf("invalid AI_BASE_URL accepted: %s", bad)
 			}
 		})
 	}

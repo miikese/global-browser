@@ -23,5 +23,8 @@ func (m *mockHandle) Frame(context.Context) (Frame, error) {
 	return Frame{State: State{URL: m.url}}, nil
 }
 func (m *mockHandle) Control(_ context.Context, c Command) error { return c.Validate() }
-func (m *mockHandle) Done() <-chan struct{}                      { return m.done }
-func (m *mockHandle) Close() error                               { m.once.Do(func() { close(m.done) }); return nil }
+func (m *mockHandle) Extract(context.Context) (Extracted, error) {
+	return Extracted{URL: m.url, Title: "Example", Text: "Example page body used by deterministic tests."}, nil
+}
+func (m *mockHandle) Done() <-chan struct{} { return m.done }
+func (m *mockHandle) Close() error          { m.once.Do(func() { close(m.done) }); return nil }

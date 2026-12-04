@@ -240,6 +240,11 @@ func (h *localHandle) Frame(ctx context.Context) (browser.Frame, error) {
 func (h *localHandle) Control(ctx context.Context, command browser.Command) error {
 	return h.call(ctx, "/control", command, nil)
 }
+func (h *localHandle) Extract(ctx context.Context) (browser.Extracted, error) {
+	var page browser.Extracted
+	err := h.call(ctx, "/extract", nil, &page)
+	return page, err
+}
 func (h *localHandle) Done() <-chan struct{} { return h.done }
 func (h *localHandle) cleanup() {
 	h.cancel()

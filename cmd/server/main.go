@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"global-browser/internal/accounts"
+	"global-browser/internal/ai"
 	"global-browser/internal/api"
 	"global-browser/internal/config"
 	"global-browser/internal/regions"
@@ -123,8 +124,12 @@ func run(logger *slog.Logger) error {
 	localWorker.RequestTimeout = cfg.RequestTimeout
 	service := sessions.New(registry, validator, localWorker, sessions.Options{Timeout: cfg.SessionTimeout, DisconnectTimeout: cfg.DisconnectTimeout, MaxSessions: cfg.MaxSessions, MaxGlobalSessions: cfg.MaxGlobalSessions, RoutingMode: cfg.RoutingMode})
 	defer service.Close()
+	var aiClient *ai.Client
+	if cfg.AIEnabled {
+		aiClient = ai.New(cfg.AIBaseURL, cfg.AIModel, cfg.AIAPIKey, cfg.AIMaxTokens, cfg.AITimeout)
+	}
 	server := &http.Server{
-		Addr: cfg.ListenAddr, Handler: api.New(registry, service, cfg.DefaultRegion, api.Options{Accounts: accountStore, TrustedProxyCIDRs: cfg.TrustedProxyCIDRs, AllowedOrigins: cfg.AllowedOrigins, RateLimitPerMinute: cfg.RateLimitPerMinute, RateLimitBurst: cfg.RateLimitBurst}),
+		Addr: cfg.ListenAddr, Handler: api.New(registry, service, cfg.DefaultRegion, api.Options{Accounts: accountStore, TrustedProxyCIDRs: cfg.TrustedProxyCIDRs, AllowedOrigins: cfg.AllowedOrigins, RateLimitPerMinute: cfg.RateLimitPerMinute, RateLimitBurst: cfg.RateLimitBurst, AI: aiClient, AIDailyLimit: cfg.AIDailyLimit, AITimeout: cfg.AITimeout}),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 2*cfg.RequestTimeout + 2*cfg.NavigationTimeout + 30*time.Second, IdleTimeout: 60 * time.Second,
 		MaxHeaderBytes: 16 << 10,

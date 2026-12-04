@@ -1,6 +1,7 @@
 import { suggestRegion } from "/country.js";
 import { Viewer } from "/viewer.js";
 import { routingSummary, sessionRoutingLabel } from "/routing.js";
+import { createAIPanel } from "/ai.js";
 import { request as requestJSON, header, banner, element, defaultPreferences, loadPreferences } from "/shared.js";
 
 const form = document.querySelector("#session-form");
@@ -29,8 +30,10 @@ const viewer = new Viewer(requestJSON, (message) => {
   fields.disabled = !currentUser;
   details.hidden = true;
   setStatus("Closed", "Your session has ended", message);
+  aiPanel.deactivate();
   renderLaunchpad();
 });
+const aiPanel = createAIPanel(viewer);
 
 function renderLaunchpad() {
   const root = document.querySelector('#launchpad-destinations');
@@ -73,6 +76,7 @@ function showSession(session) {
   document.querySelector("#detail-created").textContent = new Date(session.created_at).toLocaleString();
   details.hidden = false;
   setStatus("Ready", "Your browser is ready", routingMessage);
+  aiPanel.activate();
 }
 
 function setStatus(badge, title, message, isError = false) {

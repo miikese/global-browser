@@ -383,6 +383,24 @@ func (s *Service) GetOwned(id, token, owner string) (browser.Session, error) {
 	}
 	return metadata, nil
 }
+
+// ExtractOwned returns bounded visible text from the owner's live session.
+// It authorizes exactly like GetOwned and never bypasses the worker boundary.
+func (s *Service) ExtractOwned(ctx context.Context, id, token, owner string) (browser.Extracted, error) {
+	s.mu.Lock()
+	entry, err := s.authorized(id, token)
+	if err != nil || entry.Session.OwnerID != owner {
+		s.mu.Unlock()
+		return browser.Extracted{}, ErrUnavailable
+	}
+	extractor, ok := entry.Handle.(browser.Extractor)
+	if !ok {
+		s.mu.Unlock()
+		return browser.Extracted{}, ErrUnavailable
+	}
+	s.mu.Unlock()
+	return extractor.Extract(ctx)
+}
 func (s *Service) AcquireOwned(id, token, owner string) (*Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

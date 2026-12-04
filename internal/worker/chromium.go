@@ -106,6 +106,7 @@ func run(chrome string, navigationTimeout time.Duration, extraOptions ...chromed
 	mux.HandleFunc("GET /frame", pages.frame)
 	mux.HandleFunc("POST /control", pages.control)
 	mux.HandleFunc("POST /verify", controller.verify)
+	mux.HandleFunc("GET /extract", controller.extract)
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second, MaxHeaderBytes: 4096}
 	go server.Serve(listener)
 	defer server.Close()
@@ -272,6 +273,32 @@ func (c *chromium) frame(w http.ResponseWriter, r *http.Request) {
 	state.Title = title
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(browser.Frame{Image: image, State: state})
+}
+
+// extract returns only bounded visible text for AI summarization. It never
+// returns HTML, attributes, cookies, headers or script contents.
+func (c *chromium) extract(w http.ResponseWriter, r *http.Request) {
+	c.commandMu.Lock()
+	defer c.commandMu.Unlock()
+	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(r.Context(), cancel)
+	defer stop()
+	var result struct {
+		URL   string `json:"url"`
+		Title string `json:"title"`
+		Text  string `json:"text"`
+	}
+	// innerText is rendered text only; slice bounds the worker-side payload.
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`({url:location.href,title:document.title,text:(document.body?.innerText||'').slice(0,49152)})`, &result)); err != nil {
+		http.Error(w, "page text unavailable", 503)
+		return
+	}
+	if len(result.Text) > 49152 {
+		result.Text = result.Text[:49152]
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(browser.Extracted{URL: result.URL, Title: result.Title, Text: result.Text})
 }
 func (c *chromium) control(w http.ResponseWriter, r *http.Request) {
 	var command browser.Command
